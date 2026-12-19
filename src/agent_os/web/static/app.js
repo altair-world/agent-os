@@ -11,6 +11,9 @@ window.AgentOS = {
     const el = document.activeElement;
     if (el && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName)) return false;
     if (document.querySelector("form.dirty")) return false;
+    // Do not wipe a text selection the owner is about to copy.
+    const sel = window.getSelection && window.getSelection();
+    if (sel && !sel.isCollapsed && sel.toString().trim()) return false;
     return true;
   },
   closeAll() {

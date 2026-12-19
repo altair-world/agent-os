@@ -61,6 +61,26 @@ def ago(value: str | None, now: datetime | None = None) -> str:
     return f"{seconds // 86400}d ago"
 
 
+def safe_url(value: str | None) -> str:
+    """Only http(s) links reach an href; anything else (javascript:, data:) is dropped."""
+    if isinstance(value, str) and value.lower().startswith(("https://", "http://")):
+        return value
+    return ""
+
+
+SECURITY_HEADERS = {
+    # htmx evaluates hx-vals/hx-trigger expressions with Function(): needs unsafe-eval.
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+        "form-action 'self'"
+    ),
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+
+
 def make_env() -> Environment:
     env = Environment(
         loader=FileSystemLoader(HERE / "templates"),
@@ -70,6 +90,7 @@ def make_env() -> Environment:
     )
     env.filters["ago"] = ago
     env.filters["fromjson"] = json.loads
+    env.filters["safe_url"] = safe_url
     env.globals["STATUS_LABELS"] = STATUS_LABELS
     return env
 
@@ -80,7 +101,7 @@ def parse_open_ids(raw: str | None) -> set[int]:
     out = set()
     for part in raw.split(","):
         part = part.strip()
-        if part.isdigit():
+        if part.isascii() and part.isdigit():
             out.add(int(part))
     return out
 
@@ -146,7 +167,9 @@ def create_app(cfg: Config) -> FastAPI:
             origin = request.headers.get("origin")
             if request.headers.get("hx-request") != "true" or (origin and origin not in origins):
                 return PlainTextResponse("cross-site request refused", status_code=403)
-        return await call_next(request)
+        response = await call_next(request)
+        response.headers.update(SECURITY_HEADERS)
+        return response
 
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 

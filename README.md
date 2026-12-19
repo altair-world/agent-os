@@ -17,7 +17,12 @@ uv run agent-os serve        # http://127.0.0.1:8377/
 scripts/install-hooks.sh     # pre-commit guard against committing runtime data
 ```
 
-To try it without touching your own data: `uv run agent-os demo --scenarios base changed`, then `uv run agent-os --home "$TMPDIR/agent-os-demo" serve`.
+To try it without touching your own data, seed a throwaway home with synthetic PRs and serve it:
+
+```sh
+uv run agent-os --home /tmp/agent-os-demo demo --scenarios base changed
+uv run agent-os --home /tmp/agent-os-demo serve
+```
 
 ## Configuration
 

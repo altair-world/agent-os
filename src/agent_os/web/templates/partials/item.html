@@ -1,6 +1,6 @@
 {% set row = it.row %}
 <tbody id="item-{{ row.id }}" class="item status-{{ row.status }}{% if it.open %} open{% endif %}" data-id="{{ row.id }}">
-  <tr class="summary"
+  <tr class="summary" id="row-{{ row.id }}"
       hx-get="/items/{{ row.id }}?open={{ 0 if it.open else 1 }}"
       hx-target="#item-{{ row.id }}" hx-swap="outerHTML"
       tabindex="0" aria-expanded="{{ 'true' if it.open else 'false' }}">
@@ -28,7 +28,7 @@
         {% endfor %}
       </div>
       <div class="actions">
-        {% if row.url %}<a href="{{ row.url }}" target="_blank" rel="noopener">Open on {{ row.source_id }}</a>{% endif %}
+        {% if row.url | safe_url %}<a href="{{ row.url | safe_url }}" target="_blank" rel="noopener noreferrer">Open on {{ row.source_id }}</a>{% endif %}
         <button class="close"
                 hx-get="/items/{{ row.id }}?open=0" hx-target="#item-{{ row.id }}" hx-swap="outerHTML">Close (Esc)</button>
       </div>

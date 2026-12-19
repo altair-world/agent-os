@@ -49,8 +49,60 @@ def test_refresh_keeps_open_rows_open(client, conn):
     assert r.status_code == 200
     assert r.text.count('class="detail"') == 1
     assert r.text.lstrip().startswith('<main id="overview"')
-    # The poller's hx-vals must not leak into row requests (HTMX inherits attributes).
-    assert 'hx-disinherit="*"' in r.text
+
+
+def test_poller_is_a_leaf_so_its_vals_do_not_reach_rows(client):
+    """htmx collects hx-vals from every ancestor; only an empty leaf may carry them."""
+    import re
+
+    html = client.get("/").text
+    assert html.count("hx-vals=") == 1
+    poller = re.search(r'<div id="poller"[^>]*>(.*?)</div>', html, re.S)
+    assert poller and poller.group(1).strip() == ""
+    assert 'hx-vals="js:{expanded: AgentOS.openIds()}"' in poller.group(0)
+
+
+def test_rows_have_ids_so_focus_survives_swaps(client, conn):
+    iid = item_id(conn, "acme/widgets#101")
+    assert f'<tr class="summary" id="row-{iid}"' in client.get("/").text
+
+
+def test_security_headers(client):
+    r = client.get("/")
+    assert r.headers["x-frame-options"] == "DENY"
+    assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+    assert r.headers["x-content-type-options"] == "nosniff"
+
+
+def test_htmx_asset_is_served(client):
+    r = client.get("/static/htmx.min.js")
+    assert r.status_code == 200 and "htmx" in r.text[:200]
+
+
+def test_non_http_links_are_dropped(cfg, conn):
+    import json as _json
+
+    collect_source(conn, GitHubSource(GitHubConfig(), runner=FakeGh("base")))
+    row = conn.execute(
+        "SELECT id, snapshot_json FROM work_items WHERE external_id='acme/widgets#101'"
+    ).fetchone()
+    snap = _json.loads(row["snapshot_json"])
+    snap["details"]["checks"][0]["url"] = "javascript:alert(1)"
+    conn.execute(
+        "UPDATE work_items SET snapshot_json = ?, url = 'javascript:alert(2)' WHERE id = ?",
+        (_json.dumps(snap), row["id"]),
+    )
+    conn.commit()
+    html = (
+        TestClient(create_app(cfg), base_url="http://127.0.0.1:8377")
+        .get(f"/items/{row['id']}?open=1")
+        .text
+    )
+    assert "javascript:" not in html
+
+
+def test_non_ascii_digits_in_expanded_are_ignored(client):
+    assert client.get("/fragments/overview?expanded=%C2%B2,3").status_code == 200
 
 
 def test_unknown_item_404(client):

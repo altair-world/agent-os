@@ -1,9 +1,11 @@
-<main id="overview"
-      hx-get="/fragments/overview"
-      hx-trigger="every {{ refresh_seconds }}s [AgentOS.idle()]"
-      hx-vals="js:{expanded: AgentOS.openIds()}"
-      hx-swap="outerHTML"
-      hx-disinherit="*">
+<main id="overview">
+  {# The poller is a leaf element, so its hx-vals never reach row requests. #}
+  <div id="poller" hidden
+       hx-get="/fragments/overview"
+       hx-trigger="every {{ refresh_seconds }}s [AgentOS.idle()]"
+       hx-vals="js:{expanded: AgentOS.openIds()}"
+       hx-target="#overview"
+       hx-swap="outerHTML"></div>
   <section class="counts" aria-label="Counts">
     {% for key in ["needs_you", "failed", "running", "waiting"] %}
     <div class="count count-{{ key }}{% if key == 'waiting' %} minor{% endif %}">

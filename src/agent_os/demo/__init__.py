@@ -32,6 +32,8 @@ def _pr(
     rollup: str | None = "SUCCESS",
     checks: list[dict] | None = None,
     updated: str = "2026-12-19T10:00:00Z",
+    reviews: list[str] | None = None,
+    requested_at: str | None = None,
 ) -> dict[str, Any]:
     checks = checks if checks is not None else [_check("tests"), _check("lint")]
     status = None
@@ -50,6 +52,8 @@ def _pr(
         "headRefName": f"topic-{number}",
         "repository": {"nameWithOwner": repo},
         "author": {"login": author},
+        "latestOpinionatedReviews": {"nodes": [{"state": r} for r in reviews or []]},
+        "timelineItems": {"nodes": [{"createdAt": requested_at}] if requested_at else []},
         "commits": {"nodes": [{"commit": {"oid": f"{sha}{number}", "statusCheckRollup": status}}]},
     }
 
@@ -106,6 +110,7 @@ def scenario(name: str = "base") -> dict[str, list[dict[str, Any]]]:
             "Rate-limit public endpoints",
             author="teammate-a",
             updated="2026-12-19T09:15:00Z",
+            requested_at="2026-12-19T09:10:00Z",
         ),
     ]
     if name == "changed":
@@ -125,6 +130,7 @@ def scenario(name: str = "base") -> dict[str, list[dict[str, Any]]]:
                 "Add audit log table",
                 author="teammate-b",
                 updated="2026-12-19T12:05:00Z",
+                requested_at="2026-12-19T12:01:00Z",
             )
         )
     elif name != "base":

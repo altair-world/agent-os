@@ -1,19 +1,22 @@
 """Generic collector: snapshot every source, diff against stored state, record events.
 
 The first successful collection of a source is a baseline: its events are stored
-(so their dedupe keys are known) but none is flagged as needing judgment. Use
-``agent-os import-briefs`` to open briefs for the current state on purpose.
+(so their dedupe keys are known) but none is flagged as needing judgment, so a
+fresh install does not raise an alarm for every PR that was already red.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from agent_os import store
 from agent_os.db import utcnow
 from agent_os.sources.base import EventDraft, SourceAdapter, SourceError, reconcile
+
+log = logging.getLogger("agent_os.collect")
 
 
 @dataclass
@@ -86,20 +89,30 @@ def collect_source(conn: sqlite3.Connection, adapter: SourceAdapter) -> SourceSu
         ).lastrowid
     summary = SourceSummary(source_id=adapter.id, ok=True, baseline=baseline)
     try:
-        result = adapter.collect()
-    except SourceError as exc:
-        summary.ok, summary.error = False, str(exc)
+        _apply(conn, adapter, summary, now, run_id)
+    except Exception as exc:  # a broken source must not take down the others
+        if not isinstance(exc, SourceError):
+            log.exception("collect %s failed", adapter.id)
+        message = str(exc) if isinstance(exc, SourceError) else f"{type(exc).__name__}: {exc}"
+        summary.ok, summary.error = False, message
+        summary.events = []  # the transaction rolled back; nothing was recorded
+        summary.items_seen = summary.items_new = summary.items_changed = summary.items_gone = 0
         with conn:
             conn.execute(
                 "UPDATE collect_runs SET finished_at = ?, status = 'error', error = ? WHERE id = ?",
-                (utcnow(), str(exc), run_id),
+                (utcnow(), message, run_id),
             )
             conn.execute(
                 "UPDATE sources SET last_status = 'error', last_error = ? WHERE id = ?",
-                (str(exc), adapter.id),
+                (message, adapter.id),
             )
-        return summary
+    return summary
 
+
+def _apply(
+    conn: sqlite3.Connection, adapter: SourceAdapter, summary: SourceSummary, now: str, run_id: int
+) -> None:
+    result = adapter.collect()
     summary.warnings = result.warnings
     seen: set[str] = set()
     with conn:
@@ -109,6 +122,7 @@ def collect_source(conn: sqlite3.Connection, adapter: SourceAdapter) -> SourceSu
             old = store.row_snapshot(row)
             if old is not None and row is not None and row["state"] != "open":
                 old = None  # a PR that left the watch set and came back counts as new
+            snap = replace(snap, baseline=old.baseline if old is not None else summary.baseline)
             snap = reconcile(adapter, old, snap)
             changed = old is None or adapter.state_key(old) != adapter.state_key(snap)
             item_id = store.upsert_item(conn, snap, changed=changed, now=now)
@@ -163,7 +177,6 @@ def collect_source(conn: sqlite3.Connection, adapter: SourceAdapter) -> SourceSu
                WHERE id = ?""",
             (now, adapter.id),
         )
-    return summary
 
 
 def collect_all(conn: sqlite3.Connection, adapters: list[SourceAdapter]) -> list[SourceSummary]:

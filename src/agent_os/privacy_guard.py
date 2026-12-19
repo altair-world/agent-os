@@ -37,8 +37,14 @@ ALLOWED_NAMES = [".env.example", "*.example.toml"]
 FIXTURE_ONLY = ["*.canvas", "*.jsonl"]
 FIXTURE_DIRS = ("tests/fixtures/",)
 
-PLACEHOLDER_USERS = {"you", "me", "user", "username", "example", "runner", "name"}
-HOME_PATH = re.compile(r"/(?:Users|home)/([A-Za-z0-9._-]+)/")
+PLACEHOLDER_USERS = {"you", "me", "user", "username", "example", "runner", "name", "shared"}
+HOME_PATH = re.compile(
+    r"(?:(?<![\w.:-])/(?:Users|home)/|[A-Za-z]:\\\\?Users\\\\?)"  # /Users/<name>, C:\Users\<name>
+    r"([A-Za-z0-9._-]+)"  # the user name
+    r"(?=$|[/\\\\\s\"'`),;:])",
+    re.MULTILINE,
+)
+SQLITE_MAGIC = b"SQLite format 3\0"
 SECRETS = [
     ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}")),
     ("GitHub token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}")),
@@ -89,31 +95,31 @@ def _git(*args: str) -> str:
     return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout
 
 
-def _read(path: str, staged: bool) -> str | None:
-    if PurePosixPath(path).suffix.lower() in BINARY_SUFFIXES:
-        return None
+def _read_bytes(path: str, staged: bool) -> bytes | None:
     try:
         if staged:
-            data = subprocess.run(
+            return subprocess.run(
                 ["git", "show", f":{path}"], capture_output=True, check=True
             ).stdout
-        else:
-            with open(path, "rb") as fh:
-                data = fh.read()
+        with open(path, "rb") as fh:
+            return fh.read()
     except (OSError, subprocess.CalledProcessError):
         return None
-    if b"\0" in data[:4096]:
-        return None
-    return data.decode("utf-8", errors="replace")
 
 
 def scan(paths: list[str], staged: bool) -> list[Violation]:
     out: list[Violation] = []
     for path in paths:
         out.extend(check_path(path))
-        text = _read(path, staged)
-        if text is not None:
-            out.extend(check_content(path, text))
+        data = _read_bytes(path, staged)
+        if data is None:
+            continue
+        if data.startswith(SQLITE_MAGIC):
+            out.append(Violation(path, "SQLite database (whatever its name)"))
+            continue
+        if PurePosixPath(path).suffix.lower() in BINARY_SUFFIXES or b"\0" in data[:4096]:
+            continue
+        out.extend(check_content(path, data.decode("utf-8", errors="replace")))
     return out
 
 

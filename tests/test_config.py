@@ -43,6 +43,9 @@ def test_watch_set_configurable(tmp_path):
         '[dashboard]\nhost = "0.0.0.0"\n',
         '[github]\nrepos = ["not-a-repo"]\n',
         '[github]\nmax_items = "many"\n',
+        "[dashboard]\nrefresh_seconds = 0\n",
+        "[dashboard]\nport = 70000\n",
+        "[github]\nmax_items = 0\n",
         "[github\n",
     ],
 )

@@ -40,6 +40,8 @@ class WorkItemSnapshot:
     status_reason: str = ""
     ci_state: str | None = None
     external_updated_at: str | None = None
+    # True when the item was first seen in a source's baseline collection.
+    baseline: bool = False
     # Source-specific fields (checks, head commit, review state ...).
     details: dict[str, Any] = field(default_factory=dict)
 

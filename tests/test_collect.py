@@ -137,3 +137,93 @@ def test_clean_then_conflict_needs_judgment(conn):
     assert collect_source(conn, src_).events == []
     s = collect_source(conn, src_)
     assert [(e.kind, e.needs_judgment) for e in s.events] == [("conflict", True)]
+
+
+def _scripted(sequence):
+    """A source returning the given (authored, reviewer) node lists, one pair per collect."""
+    import json as _json
+
+    steps = iter(sequence)
+
+    class Src(GitHubSource):
+        def collect(self):
+            self.current = next(steps)
+            return super().collect()
+
+    def runner(args):
+        q = next(a for a in args if a.startswith("q="))
+        authored, reviewer = src_.current
+        nodes = reviewer if "review-requested" in q else authored
+        return _json.dumps(
+            {
+                "data": {
+                    "search": {
+                        "issueCount": len(nodes),
+                        "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        "nodes": nodes,
+                    }
+                }
+            }
+        )
+
+    src_ = Src(GitHubConfig(), runner=runner)
+    return src_
+
+
+def _node(i, **over):
+    import json as _json
+
+    from agent_os.demo import scenario
+
+    node = _json.loads(_json.dumps(scenario("base")["author"][i]))
+    node.update(over)
+    return node
+
+
+def test_new_pr_after_baseline_unknown_then_conflict_needs_judgment(conn):
+    src_ = _scripted(
+        [
+            ([], []),  # empty baseline
+            ([_node(5, mergeable="UNKNOWN")], []),  # new PR, not computed yet
+            ([_node(5, mergeable="CONFLICTING")], []),
+        ]
+    )
+    collect_source(conn, src_)
+    collect_source(conn, src_)
+    s = collect_source(conn, src_)
+    assert [(e.kind, e.needs_judgment) for e in s.events] == [("conflict", True)]
+
+
+def test_re_requested_review_on_same_commit_fires_again(conn):
+    first = _node(
+        0,
+        author={"login": "teammate"},
+        timelineItems={"nodes": [{"createdAt": "2026-12-19T09:00:00Z"}]},
+    )
+    again = _node(
+        0,
+        author={"login": "teammate"},
+        timelineItems={"nodes": [{"createdAt": "2026-12-19T15:00:00Z"}]},
+    )
+    src_ = _scripted([([], []), ([], [first]), ([], []), ([], [again])])
+    collect_source(conn, src_)
+    s = collect_source(conn, src_)
+    assert ("review_requested", True) in [(e.kind, e.needs_judgment) for e in s.events]
+    collect_source(conn, src_)  # owner reviewed; request cleared
+    s = collect_source(conn, src_)
+    assert ("review_requested", True) in [(e.kind, e.needs_judgment) for e in s.events]
+
+
+def test_unexpected_adapter_exception_is_recorded(conn):
+    class Exploding:
+        id = "github"
+        kind = "github"
+
+        def collect(self):
+            raise PermissionError("gh is not executable")
+
+    s = collect_source(conn, Exploding())
+    assert not s.ok and "PermissionError" in s.error
+    run = conn.execute("SELECT status, finished_at FROM collect_runs").fetchone()
+    assert run["status"] == "error" and run["finished_at"]
+    assert conn.execute("SELECT last_status FROM sources").fetchone()[0] == "error"

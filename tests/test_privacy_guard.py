@@ -52,6 +52,23 @@ def test_content_checks():
     assert pg.check_content("x.md", "use ~/.agent-os") == []
 
 
+def test_windows_and_bare_home_paths():
+    assert pg.check_content("x.md", "set AGENT_OS_HOME=/" + "Users/alice")
+    assert pg.check_content("x.md", 'home = "/' + 'home/alice"')
+    assert pg.check_content("x.md", "C:" + "\\Users\\alice\\vault")
+    assert pg.check_content("x.md", "see https://example.com/home/page") == []
+
+
+def test_renamed_sqlite_database_is_refused(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (repo / "snapshot.bak").write_bytes(b"SQLite format 3\0" + b"\0" * 100)
+    subprocess.run(["git", "add", "snapshot.bak"], cwd=repo, check=True)
+    monkeypatch.chdir(repo)
+    assert pg.main(["--staged"]) == 1
+
+
 def test_repository_is_clean():
     """Every tracked and staged file in this repo passes the guard."""
     tracked = pg.tracked_files()

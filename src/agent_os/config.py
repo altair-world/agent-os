@@ -124,4 +124,10 @@ def apply_config(cfg: Config, data: dict[str, Any]) -> Config:
     for repo in g.repos:
         if repo.count("/") != 1:
             raise ConfigError(f"github.repos entry {repo!r} must look like owner/name")
+    if not 1 <= cfg.port <= 65535:
+        raise ConfigError("dashboard.port must be between 1 and 65535")
+    if cfg.refresh_seconds < 2:
+        raise ConfigError("dashboard.refresh_seconds must be 2 or more")
+    if g.max_items < 1:
+        raise ConfigError("github.max_items must be 1 or more")
     return cfg

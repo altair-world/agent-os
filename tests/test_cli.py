@@ -42,3 +42,11 @@ def test_serve_binds_loopback(tmp_path, monkeypatch):
     monkeypatch.setattr(uvicorn, "run", fake_run)
     assert cli.main(["--home", str(tmp_path / "h"), "serve", "--port", "9999"]) == 0
     assert calls == {"host": "127.0.0.1", "port": 9999}
+
+
+def test_demo_without_home_uses_temp_dir(tmp_path, monkeypatch):
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    assert cli.main(["demo"]) == 0
+    assert (tmp_path / "tmp" / "agent-os-demo" / "agent-os.db").exists()
