@@ -6,7 +6,7 @@
       tabindex="0" aria-expanded="{{ 'true' if it.open else 'false' }}">
     <td><span class="chip chip-{{ row.status }}">{{ STATUS_LABELS[row.status] }}</span></td>
     <td class="ext">{{ row.external_id }}</td>
-    <td class="title">{{ row.title }}{% if it.details.is_draft %} <span class="tag">draft</span>{% endif %}</td>
+    <td class="title">{{ row.title }}{% if it.details.is_draft %} <span class="tag">draft</span>{% endif %}{% if it.open_briefs %} <span class="tag brief-tag">decision pending</span>{% endif %}</td>
     <td>{% for r in it.roles %}<span class="tag">{{ r }}</span>{% endfor %}</td>
     <td><span class="ci ci-{{ row.ci_state or 'none' }}">{{ row.ci_state or "none" }}</span></td>
     <td class="why">{{ row.status_reason }}</td>
@@ -16,6 +16,14 @@
   <tr class="detail">
     <td colspan="7">
       {% include "partials/detail_" ~ (row.kind if row.kind in ["pull_request"] else "generic") ~ ".html" %}
+      {% if it.briefs %}
+      <div class="item-briefs">
+        <h3>Decisions</h3>
+        {% for b in it.briefs %}
+        <div class="event"><span class="tag">#{{ b.id }} {{ b.status }}{% if b.decision_option %} → {{ b.decision_option }}{% endif %}</span> {{ b.title }}{% if b.status == "open" %} <span class="muted">(in the decision inbox above)</span>{% endif %}</div>
+        {% endfor %}
+      </div>
+      {% endif %}
       <div class="events">
         <h3>Recent events</h3>
         {% for ev in it.events %}

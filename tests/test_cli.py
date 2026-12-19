@@ -50,3 +50,61 @@ def test_demo_without_home_uses_temp_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
     assert cli.main(["demo"]) == 0
     assert (tmp_path / "tmp" / "agent-os-demo" / "agent-os.db").exists()
+
+
+def test_brief_cli_round_trip(tmp_path, capsys):
+    from datetime import UTC, datetime
+
+    from agent_os.demo import agent_brief
+
+    home = str(tmp_path / "h")
+    path = tmp_path / "brief.json"
+    path.write_text(json.dumps(agent_brief(datetime.now(UTC))))
+    assert cli.main(["--home", home, "brief", "file", "--json", str(path)]) == 0
+    assert capsys.readouterr().out.strip() == "1"
+    assert cli.main(["--home", home, "brief", "file", "--json", str(path)]) == 0
+    assert capsys.readouterr().out.strip() == "1 (existing)"
+    assert (
+        cli.main(
+            [
+                "--home",
+                home,
+                "brief",
+                "decide",
+                "1",
+                "--modify",
+                "B",
+                "--note",
+                "rename and add an alert",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert cli.main(["--home", home, "brief", "show", "1", "--json"]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["status"] == "decided"
+    assert shown["decision"] == {
+        "action": "modify",
+        "option": "B",
+        "note": "rename and add an alert",
+        "decided_at": shown["decision"]["decided_at"],
+    }
+    assert cli.main(["--home", home, "brief", "outcome", "1", "--result", "good"]) == 0
+    capsys.readouterr()
+    assert cli.main(["--home", home, "log"]) == 0
+    entries = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [e["entry"] for e in entries] == ["filed", "decided", "outcome"]
+
+
+def test_brief_cli_reports_validation_errors(tmp_path, capsys):
+    path = tmp_path / "bad.json"
+    path.write_text('{"title": "x"}')
+    assert cli.main(["--home", str(tmp_path / "h"), "brief", "file", "--json", str(path)]) == 1
+    err = capsys.readouterr().err
+    assert "bottom_line is required" in err and "options must be" in err
+
+
+def test_brief_schema_command(tmp_path, capsys):
+    assert cli.main(["--home", str(tmp_path / "h"), "brief", "schema"]) == 0
+    assert json.loads(capsys.readouterr().out)["title"] == "agent-os decision brief"

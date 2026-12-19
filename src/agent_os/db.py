@@ -70,6 +70,57 @@ MIGRATIONS: list[tuple[int, str]] = [
         );
         """,
     ),
+    (
+        2,
+        """
+        CREATE TABLE briefs (
+            id                 INTEGER PRIMARY KEY,
+            title              TEXT NOT NULL,
+            bottom_line        TEXT NOT NULL,
+            situation          TEXT NOT NULL,
+            options_json       TEXT NOT NULL,
+            recommendation     TEXT NOT NULL,
+            recommendation_why TEXT NOT NULL,
+            risk_level         TEXT NOT NULL CHECK (risk_level IN ('low', 'medium', 'high')),
+            reversibility      TEXT NOT NULL
+                               CHECK (reversibility IN ('reversible', 'costly', 'irreversible')),
+            risk_notes         TEXT,
+            deadline           TEXT,
+            default_option     TEXT,
+            work_item_id       INTEGER REFERENCES work_items(id),
+            work_item_ref      TEXT,
+            source             TEXT NOT NULL,
+            dedupe_key         TEXT UNIQUE,
+            links_json         TEXT NOT NULL DEFAULT '[]',
+            status             TEXT NOT NULL
+                               CHECK (status IN ('open', 'decided', 'defaulted', 'withdrawn')),
+            decision_option    TEXT,
+            decision_action    TEXT,
+            outcome            TEXT,
+            created_at         TEXT NOT NULL,
+            decided_at         TEXT
+        );
+        CREATE INDEX briefs_status ON briefs(status);
+        CREATE INDEX briefs_item ON briefs(work_item_id);
+
+        -- The record of truth for decisions: append-only, enforced by triggers.
+        CREATE TABLE decision_log (
+            id           INTEGER PRIMARY KEY,
+            brief_id     INTEGER NOT NULL REFERENCES briefs(id),
+            entry        TEXT NOT NULL
+                         CHECK (entry IN ('filed', 'decided', 'defaulted', 'withdrawn', 'outcome')),
+            payload_json TEXT NOT NULL,
+            created_at   TEXT NOT NULL
+        );
+        CREATE INDEX decision_log_brief ON decision_log(brief_id, id);
+        CREATE TRIGGER decision_log_no_update BEFORE UPDATE ON decision_log
+        BEGIN SELECT RAISE(ABORT, 'decision_log is append-only'); END;
+        CREATE TRIGGER decision_log_no_delete BEFORE DELETE ON decision_log
+        BEGIN SELECT RAISE(ABORT, 'decision_log is append-only'); END;
+        CREATE TRIGGER briefs_no_delete BEFORE DELETE ON briefs
+        BEGIN SELECT RAISE(ABORT, 'briefs are kept as review material'); END;
+        """,
+    ),
 ]
 
 

@@ -1,0 +1,15 @@
+<section class="inbox" aria-label="Decision inbox">
+  <h2>Decision inbox <span class="muted">({{ briefs | length }})</span></h2>
+  {% if briefs %}
+  <table class="grid">
+    <thead>
+      <tr><th>Risk</th><th>Decision</th><th>Bottom line</th><th>Recommends</th><th>Deadline</th><th>From</th></tr>
+    </thead>
+    {% for b in briefs %}
+    {% include "partials/brief.html" %}
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="empty">No decisions waiting.</p>
+  {% endif %}
+</section>

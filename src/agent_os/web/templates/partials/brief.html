@@ -1,0 +1,64 @@
+{% set row = b.row %}
+{% set brief = b.brief %}
+<tbody id="brief-{{ row.id }}" class="brief item risk-{{ row.risk_level }}{% if b.open %} open{% endif %}" data-id="b{{ row.id }}">
+  <tr class="summary"
+      hx-get="/briefs/{{ row.id }}?open={{ 0 if b.open else 1 }}"
+      hx-target="#brief-{{ row.id }}" hx-swap="outerHTML"
+      tabindex="0" aria-expanded="{{ 'true' if b.open else 'false' }}">
+    <td><span class="chip chip-risk-{{ row.risk_level }}">{{ row.risk_level }}{% if row.reversibility != "reversible" %}, {{ row.reversibility }}{% endif %}</span></td>
+    <td class="title">{{ row.title }}</td>
+    <td class="why">{{ row.bottom_line }}</td>
+    <td>{{ row.recommendation }}. {{ brief.option(row.recommendation).label }}</td>
+    <td class="{% if b.overdue %}overdue{% else %}muted{% endif %}">{% if row.deadline %}{{ row.deadline | ago }}{% else %}none{% endif %}</td>
+    <td class="muted">{{ row.source }}</td>
+  </tr>
+  {% if b.open %}
+  <tr class="detail">
+    <td colspan="6">
+      <div class="brief-body">
+        <p class="bluf"><strong>Bottom line:</strong> {{ brief.bottom_line }}</p>
+        {% if brief.deadline %}
+        <p><strong>Deadline:</strong> {{ brief.deadline | ago }} ({{ brief.deadline }}){% if brief.default_option %}; if no answer: <strong>{{ brief.default_option }}. {{ brief.option(brief.default_option).label }}</strong>{% endif %}</p>
+        {% endif %}
+        <h3>Situation</h3>
+        <p class="pre">{{ brief.situation }}</p>
+        <h3>Options</h3>
+        <ol class="options">
+          {% for o in brief.options %}
+          <li class="{% if o.key == brief.recommendation %}recommended{% endif %}">
+            <strong>{{ o.key }}. {{ o.label }}</strong>{% if o.key == brief.recommendation %} <span class="tag">recommended</span>{% endif %}
+            <div class="muted">{{ o.consequences }}</div>
+          </li>
+          {% endfor %}
+        </ol>
+        <h3>Recommendation: {{ brief.recommendation }}</h3>
+        <p>{{ brief.recommendation_why }}</p>
+        <h3>Risk: {{ brief.risk_level }}, {{ brief.reversibility }}</h3>
+        {% if brief.risk_notes %}<p>{{ brief.risk_notes }}</p>{% endif %}
+        {% if brief.links %}
+        <p>{% for u in brief.links %}<a href="{{ u }}" target="_blank" rel="noopener">{{ u }}</a> {% endfor %}</p>
+        {% endif %}
+      </div>
+      {% if b.error %}<p class="error">{{ b.error }}</p>{% endif %}
+      <form class="decide" hx-post="/briefs/{{ row.id }}/decide" hx-target="#brief-{{ row.id }}" hx-swap="outerHTML">
+        <fieldset>
+          <legend>Your decision</legend>
+          {% for o in brief.options %}
+          <label class="opt"><input type="radio" name="option" value="{{ o.key }}"{% if o.key == brief.recommendation %} checked{% endif %}> {{ o.key }}. {{ o.label }}</label>
+          {% endfor %}
+          <label class="note">Reason or modification
+            <textarea name="note" rows="2" placeholder="Why, or what to change (required for Modify)"></textarea>
+          </label>
+        </fieldset>
+        <div class="actions">
+          <button class="primary" name="action" value="approve" type="submit">Approve {{ brief.recommendation }}</button>
+          <button name="action" value="pick" type="submit">Pick selected option</button>
+          <button name="action" value="modify" type="submit">Modify with note</button>
+          <button class="close" type="button"
+                  hx-get="/briefs/{{ row.id }}?open=0" hx-target="#brief-{{ row.id }}" hx-swap="outerHTML">Close (Esc)</button>
+        </div>
+      </form>
+    </td>
+  </tr>
+  {% endif %}
+</tbody>

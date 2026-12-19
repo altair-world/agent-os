@@ -372,6 +372,64 @@ class GitHubSource:
             "failing": d.get("failing_checks"),
         }
 
+    @staticmethod
+    def judgment_key(snap: WorkItemSnapshot, kind: str) -> str:
+        """Dedupe key shared by change events and the current-state importer."""
+        d = snap.details
+        head = d.get("head_sha") or "nohead"
+        if kind == "review_requested":
+            # The request time, so a re-request on the same commit is new.
+            return f"{SOURCE_ID}:{snap.external_id}:review_requested:" + (
+                d.get("review_requested_at") or head
+            )
+        return f"{SOURCE_ID}:{snap.external_id}:{kind}:{head}"
+
+    def current_triggers(self, snap: WorkItemSnapshot) -> list[EventDraft]:
+        """Judgment-worthy facts true right now, as events with the usual dedupe keys."""
+        d = snap.details
+        ext = snap.external_id
+        author = "author" in snap.roles
+        out = []
+        if author and snap.ci_state == "failing":
+            names = ", ".join(d.get("failing_checks") or []) or "unknown check"
+            out.append(
+                EventDraft(
+                    "ci_failed",
+                    f"CI failing on {ext}: {names}",
+                    True,
+                    self.judgment_key(snap, "ci_failed"),
+                    {"failing_checks": d.get("failing_checks")},
+                )
+            )
+        if "reviewer" in snap.roles:
+            out.append(
+                EventDraft(
+                    "review_requested",
+                    f"Review requested on {ext}: {snap.title}",
+                    True,
+                    self.judgment_key(snap, "review_requested"),
+                )
+            )
+        if author and d.get("merge_known") == "CONFLICTING":
+            out.append(
+                EventDraft(
+                    "conflict",
+                    f"Merge conflict on {ext}",
+                    True,
+                    self.judgment_key(snap, "conflict"),
+                )
+            )
+        if author and d.get("review_decision") == "CHANGES_REQUESTED":
+            out.append(
+                EventDraft(
+                    "review_changed",
+                    f"Review on {ext} is now changes requested",
+                    True,
+                    self.judgment_key(snap, "changes_requested"),
+                )
+            )
+        return out
+
     def diff(self, old: WorkItemSnapshot | None, new: WorkItemSnapshot) -> list[EventDraft]:
         ext = new.external_id
         d = new.details
@@ -380,7 +438,7 @@ class GitHubSource:
         events: list[EventDraft] = []
 
         def key(kind: str) -> str:
-            return f"{SOURCE_ID}:{ext}:{kind}:{head}"
+            return self.judgment_key(new, kind)
 
         if old is None:
             events.append(EventDraft("item_new", f"Now watching {ext}: {new.title}"))
@@ -405,14 +463,12 @@ class GitHubSource:
 
         was_reviewer = old is not None and "reviewer" in old.roles
         if "reviewer" in new.roles and not was_reviewer:
-            # Key on the request time, so a re-request on the same commit is new.
-            requested = d.get("review_requested_at") or head
             events.append(
                 EventDraft(
                     "review_requested",
                     f"Review requested on {ext}: {new.title}",
                     needs_judgment=True,
-                    dedupe_key=f"{SOURCE_ID}:{ext}:review_requested:{requested}",
+                    dedupe_key=key("review_requested"),
                 )
             )
         elif was_reviewer and "reviewer" not in new.roles:
