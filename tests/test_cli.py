@@ -108,3 +108,41 @@ def test_brief_cli_reports_validation_errors(tmp_path, capsys):
 def test_brief_schema_command(tmp_path, capsys):
     assert cli.main(["--home", str(tmp_path / "h"), "brief", "schema"]) == 0
     assert json.loads(capsys.readouterr().out)["title"] == "agent-os decision brief"
+
+
+def test_log_since_normalizes_offsets(tmp_path, capsys):
+    from datetime import UTC, datetime
+
+    from agent_os.demo import agent_brief
+
+    home = str(tmp_path / "h")
+    path = tmp_path / "brief.json"
+    path.write_text(json.dumps(agent_brief(datetime.now(UTC))))
+    cli.main(["--home", home, "brief", "file", "--json", str(path)])
+    capsys.readouterr()
+    now = datetime.now(UTC)
+    later_offset = (now.replace(microsecond=0)).astimezone().isoformat()  # local offset
+    assert cli.main(["--home", home, "log", "--since", "2000-01-01T00:00:00-08:00"]) == 0
+    assert len(capsys.readouterr().out.splitlines()) == 1
+    future = now.replace(year=now.year + 1).isoformat()
+    assert cli.main(["--home", home, "log", "--since", future]) == 0
+    assert capsys.readouterr().out == ""
+    assert cli.main(["--home", home, "log", "--since", later_offset]) == 0
+    assert cli.main(["--home", home, "log", "--since", "yesterday"]) == 1
+
+
+def test_brief_show_applies_defaults_lazily(tmp_path, capsys):
+    from datetime import UTC, datetime, timedelta
+
+    from agent_os.demo import agent_brief
+
+    home = str(tmp_path / "h")
+    data = agent_brief(datetime.now(UTC))
+    data["deadline"] = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    path = tmp_path / "brief.json"
+    path.write_text(json.dumps(data))
+    cli.main(["--home", home, "brief", "file", "--json", str(path)])
+    capsys.readouterr()
+    assert cli.main(["--home", home, "brief", "show", "1", "--json"]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["status"] == "defaulted" and shown["decision"]["option"] == "C"

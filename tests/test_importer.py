@@ -100,3 +100,41 @@ def test_watcher_event_and_importer_agree_on_review_key(conn):
     filed = importer.import_event(conn, ev.id, now=NOW)
     again = [f for f in current(conn) if f.id == filed.id]
     assert again and not again[0].created
+
+
+def test_import_event_skips_events_that_no_longer_apply(conn):
+    collect(conn, "base")
+    s = collect(conn, "changed")
+    ev = next(e for e in s.judgment_events if e.kind == "ci_failed")  # acme/widgets#102
+    collect(conn, "base")  # CI on #102 is running again, not failing
+    adapters = [GitHubSource(GitHubConfig(), runner=FakeGh())]
+    assert importer.import_event(conn, ev.id, now=NOW, adapters=adapters) is None
+    assert conn.execute("SELECT COUNT(*) FROM briefs").fetchone()[0] == 0
+
+
+def test_change_events_and_current_triggers_share_keys():
+    """For every judgment kind, the diff and the importer produce the same dedupe key."""
+    import json as _json
+
+    from agent_os.demo import scenario
+    from agent_os.sources.github import snapshot_from_node
+
+    src = GitHubSource(GitHubConfig(), runner=FakeGh())
+    node = _json.loads(_json.dumps(scenario("base")["author"][0]))  # failing CI
+    node["mergeable"] = "CONFLICTING"
+    node["reviewDecision"] = "CHANGES_REQUESTED"
+    node["timelineItems"] = {"nodes": [{"createdAt": "2026-12-19T09:00:00Z"}]}
+    clean = _json.loads(_json.dumps(node))
+    clean.update(mergeable="MERGEABLE", reviewDecision="REVIEW_REQUIRED")
+    clean["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] = "SUCCESS"
+    old = src.reconcile(None, snapshot_from_node(clean, {"author"}))
+    new = src.reconcile(old, snapshot_from_node(node, {"author", "reviewer"}))
+    diff_keys = {e.dedupe_key for e in src.diff(old, new) if e.needs_judgment}
+    trigger_keys = {e.dedupe_key for e in src.current_triggers(new)}
+    assert trigger_keys == diff_keys
+    assert {k.split(":")[2] for k in trigger_keys} == {
+        "ci_failed",
+        "review_requested",
+        "conflict",
+        "changes_requested",
+    }

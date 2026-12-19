@@ -38,8 +38,11 @@ def cmd_init(cfg: Config, args: argparse.Namespace) -> int:
 
 
 def cmd_collect(cfg: Config, args: argparse.Namespace) -> int:
+    from agent_os.decisions import service
+
     with open_db(cfg.db_path) as conn:
         summaries = collect_all(conn, build_adapters(cfg))
+        service.link_briefs(conn)
     if args.json:
         print(
             json.dumps(
@@ -146,6 +149,7 @@ def cmd_brief(cfg: Config, args: argparse.Namespace) -> int:
         print(json.dumps(json_schema(), indent=2))
         return 0
     with open_db(cfg.db_path) as conn:
+        service.refresh(conn)
         try:
             if args.brief_command == "file":
                 brief = parse_brief(_read_json_arg(args.json), tz=cfg.timezone)
@@ -181,7 +185,11 @@ def cmd_brief(cfg: Config, args: argparse.Namespace) -> int:
                 print(f"withdrew #{args.id}")
             elif args.brief_command == "import":
                 if args.event:
-                    result = importer.import_event(conn, args.event)
+                    result = importer.import_event(conn, args.event, adapters=build_adapters(cfg))
+                    if result is None:
+                        print(
+                            f"event {args.event} does not call for a brief (or no longer applies)"
+                        )
                     filed = [result] if result else []
                 else:
                     filed = importer.import_current(conn, build_adapters(cfg))
@@ -194,7 +202,7 @@ def cmd_brief(cfg: Config, args: argparse.Namespace) -> int:
             elif args.brief_command == "expire":
                 for bid in service.expire_overdue(conn):
                     print(f"#{bid} defaulted")
-        except (BriefError, service.DecisionError, json.JSONDecodeError, OSError) as exc:
+        except (BriefError, service.DecisionError, ValueError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
     return 0
@@ -203,9 +211,17 @@ def cmd_brief(cfg: Config, args: argparse.Namespace) -> int:
 def cmd_log(cfg: Config, args: argparse.Namespace) -> int:
     """Export the append-only decision log as JSON Lines."""
     from agent_os.decisions import service
+    from agent_os.decisions.brief import normalize_deadline
 
+    since = None
+    if args.since:
+        try:
+            since = normalize_deadline(args.since, cfg.timezone)
+        except (ValueError, KeyError):
+            print(f"error: --since {args.since!r} is not an ISO 8601 time", file=sys.stderr)
+            return 1
     with open_db(cfg.db_path) as conn:
-        for entry in service.log_entries(conn, brief_id=args.brief, since=args.since):
+        for entry in service.log_entries(conn, brief_id=args.brief, since=since):
             print(json.dumps(entry, sort_keys=True))
     return 0
 
@@ -257,7 +273,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("log", help="export the decision log as JSON Lines")
     p.add_argument("--brief", type=int)
-    p.add_argument("--since", help="ISO timestamp")
+    p.add_argument("--since", help="ISO 8601 time; without an offset it is local time")
 
     p = sub.add_parser("demo", help="seed a separate data directory with synthetic data")
     p.add_argument("--scenarios", nargs="+", default=["base"], choices=["base", "changed"])

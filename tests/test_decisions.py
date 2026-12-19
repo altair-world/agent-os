@@ -56,12 +56,42 @@ def test_parse_reports_every_problem():
         assert part in msg
 
 
-def test_deadline_needs_default_and_vice_versa():
-    with pytest.raises(BriefError, match="needs a default_option"):
+def test_deadline_and_default_are_required():
+    with pytest.raises(BriefError, match="default_option is required"):
         brief(default_option=None)
-    with pytest.raises(BriefError, match="needs a deadline"):
+    with pytest.raises(BriefError, match="deadline is required"):
         brief(deadline=None)
-    assert brief(deadline=None, default_option=None).deadline is None
+    with pytest.raises(BriefError, match="deadline is required"):
+        brief(deadline=None, default_option=None)
+
+
+def test_wrong_types_are_reported_not_raised():
+    with pytest.raises(BriefError) as exc:
+        brief(recommendation=["B"], default_option={"k": 1}, risk_level=["high"])
+    msg = str(exc.value)
+    assert "recommendation" in msg and "default_option" in msg and "risk_level" in msg
+
+
+def test_option_key_is_required():
+    data = copy.deepcopy(GOOD)
+    del data["options"][0]["key"]
+    with pytest.raises(BriefError, match="key 'A'"):
+        parse_brief(data)
+
+
+def test_blank_strings():
+    with pytest.raises(BriefError, match="dedupe_key must not be empty"):
+        brief(dedupe_key="  ")
+    b = brief(work_item="  ", source="")
+    assert b.work_item is None and b.source == "agent"
+
+
+def test_links_must_be_http():
+    assert brief(links=["https://github.com/acme/api/pull/88"]).links
+    with pytest.raises(BriefError, match="must be an http"):
+        brief(links=["javascript:alert(1)"])
+    with pytest.raises(BriefError, match="must be an http"):
+        brief(links=["data:text/html,x"])
 
 
 def test_naive_deadline_is_local_time():
@@ -76,10 +106,27 @@ def test_option_keys_must_be_in_order():
         parse_brief(data)
 
 
-def test_schema_matches_parser_fields():
-    from agent_os.decisions.brief import Brief
+def test_schema_matches_parser():
+    from agent_os.decisions.brief import OPTION_KEYS, REVERSIBILITY, RISK_LEVELS, Brief
 
-    assert set(json_schema()["properties"]) == set(Brief.__dataclass_fields__)
+    schema = json_schema()
+    props = schema["properties"]
+    assert set(props) == set(Brief.__dataclass_fields__)
+    # Every field the schema requires, the parser requires (and the reverse).
+    for field in schema["required"]:
+        data = copy.deepcopy(GOOD)
+        del data[field]
+        with pytest.raises(BriefError, match=field):
+            parse_brief(data)
+    for field in set(props) - set(schema["required"]):
+        data = copy.deepcopy(GOOD)
+        data.pop(field, None)
+        parse_brief(data)
+    assert props["risk_level"]["enum"] == list(RISK_LEVELS)
+    assert props["reversibility"]["enum"] == list(REVERSIBILITY)
+    assert props["options"]["items"]["properties"]["key"]["enum"] == list(OPTION_KEYS)
+    assert props["options"]["items"]["required"] == ["key", "label", "consequences"]
+    assert "format" not in props["deadline"]  # naive local times are allowed
 
 
 def test_file_is_deduplicated(conn):
@@ -179,3 +226,48 @@ def test_skill_example_is_a_valid_brief():
     text = (Path(__file__).resolve().parents[1] / "skills/decision-brief/SKILL.md").read_text()
     block = text.split("```json", 1)[1].split("```", 1)[0]
     parse_brief(json.loads(block))
+
+
+def test_concurrent_writer_loses_cleanly(conn, cfg, monkeypatch):
+    """Two writers race on one brief: exactly one decision is recorded."""
+    from agent_os.db import connect
+
+    bid = service.file_brief(conn, brief()).id
+    other = connect(cfg.db_path)
+    real_get = service.get
+    calls = {"n": 0}
+
+    def racing_get(c, brief_id):
+        row = real_get(c, brief_id)
+        calls["n"] += 1
+        if calls["n"] == 1:  # after our read, someone else decides
+            service.decide(other, brief_id, "pick", option="C")
+        return row
+
+    monkeypatch.setattr(service, "get", racing_get)
+    with pytest.raises(service.DecisionError, match="already decided"):
+        service.decide(conn, bid, "approve")
+    monkeypatch.setattr(service, "get", real_get)
+    decided = [e for e in service.log_entries(conn, bid) if e["entry"] == "decided"]
+    assert len(decided) == 1 and decided[0]["option"] == "C"
+    other.close()
+
+
+def test_decide_after_deadline_records_the_default(conn):
+    bid = service.file_brief(conn, brief(), now="2026-12-19T10:00:00+00:00").id
+    with pytest.raises(service.DecisionError, match="passed its deadline; default C"):
+        service.decide(conn, bid, "approve", now="2026-12-21T00:00:00+00:00")
+    assert service.status_from_log(conn, bid) == "defaulted"
+
+
+def test_link_briefs_after_item_appears(conn):
+    from agent_os.collect import collect_source
+    from agent_os.config import GitHubConfig
+    from agent_os.demo import FakeGh
+    from agent_os.sources.github import GitHubSource
+
+    bid = service.file_brief(conn, brief(work_item="acme/api#57")).id
+    assert service.get(conn, bid)["work_item_id"] is None
+    collect_source(conn, GitHubSource(GitHubConfig(), runner=FakeGh("base")))
+    assert service.link_briefs(conn) == 1
+    assert service.get(conn, bid)["work_item_id"] is not None

@@ -46,6 +46,7 @@ def test_watch_set_configurable(tmp_path):
         "[dashboard]\nrefresh_seconds = 0\n",
         "[dashboard]\nport = 70000\n",
         "[github]\nmax_items = 0\n",
+        '[general]\ntimezone = "PST"\n',
         "[github\n",
     ],
 )

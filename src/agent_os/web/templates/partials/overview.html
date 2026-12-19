@@ -2,7 +2,7 @@
   {# The poller is a leaf element, so its hx-vals never reach row requests. #}
   <div id="poller" hidden
        hx-get="/fragments/overview"
-       hx-trigger="every {{ refresh_seconds }}s [AgentOS.idle()], agentos-refresh from:body"
+       hx-trigger="every {{ refresh_seconds }}s [AgentOS.idle()], agentos-refresh[AgentOS.idle()] from:body"
        hx-vals="js:{expanded: AgentOS.openIds()}"
        hx-target="#overview"
        hx-swap="outerHTML"></div>

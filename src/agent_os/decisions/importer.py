@@ -222,11 +222,30 @@ def brief_for_event(
     return template(dict(item), details, event["dedupe_key"], now or datetime.now(UTC))
 
 
+def still_applies(conn: sqlite3.Connection, event: sqlite3.Row, adapters: Sequence[Any]) -> bool:
+    """Is the event's condition still true of its item (same dedupe key, item open)?"""
+    item = conn.execute(
+        "SELECT * FROM work_items WHERE id = ?", (event["work_item_id"],)
+    ).fetchone()
+    adapter = next((a for a in adapters if a.id == event["source_id"]), None)
+    triggers = getattr(adapter, "current_triggers", None)
+    if item is None or item["state"] != "open" or triggers is None:
+        return False
+    snap = WorkItemSnapshot.from_json(json.loads(item["snapshot_json"]))
+    return event["dedupe_key"] in {d.dedupe_key for d in triggers(snap)}
+
+
 def import_event(
-    conn: sqlite3.Connection, event_id: int, now: datetime | None = None
+    conn: sqlite3.Connection,
+    event_id: int,
+    now: datetime | None = None,
+    adapters: Sequence[Any] | None = None,
 ) -> Filed | None:
+    """Open a brief for one event. With ``adapters``, only if it still applies."""
     event = conn.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
-    if event is None:
+    if event is None or not event["dedupe_key"]:
+        return None
+    if adapters is not None and not still_applies(conn, event, adapters):
         return None
     brief = brief_for_event(conn, event, now)
     return file_brief(conn, brief) if brief else None

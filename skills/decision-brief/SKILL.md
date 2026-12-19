@@ -32,19 +32,23 @@ Write the brief as JSON. `agent-os brief schema` prints the JSON Schema. Rules:
 | `risk_level` | `low`, `medium` or `high`: how bad the worst plausible outcome of your recommendation is. |
 | `reversibility` | `reversible`, `costly` or `irreversible`. |
 | `risk_notes` | What could go wrong and how it would be noticed or undone. |
-| `deadline` | ISO 8601 time after which you will proceed with the default. A time without an offset is local time. |
-| `default_option` | The option you will take if nobody answers by the deadline. Required with a deadline. For risky or irreversible choices make the default the safe, do-nothing option. |
+| `deadline` | Required. ISO 8601 time after which you will proceed with the default. A time without an offset is the owner's local time. |
+| `default_option` | Required. The option you will take if nobody answers by the deadline. For risky or irreversible choices, make the default the safe, do-nothing option. |
 | `work_item` | The PR or item this is about, e.g. `owner/repo#123`. |
 | `source` | Who you are, e.g. `claude-code:refactor-auth`. |
 | `dedupe_key` | Stable key for this question, so filing it twice opens one brief. |
-| `links` | URLs worth opening. |
+| `links` | http(s) URLs worth opening. |
 
 Be honest about risk. A brief that hides risk to get a quick approval is the worst outcome, because nightly reviews compare its recommendation with what the owner chose.
 
 ## File it
 
+`agent-os` must be on your PATH. The owner installs it with `uv tool install --editable <agent-os checkout>`. Pipe the JSON on stdin, so no brief file is left in the repository you are working in:
+
 ```sh
-agent-os brief file --json brief.json      # or pipe JSON on stdin: --json -
+agent-os brief file --json - <<'JSON'
+{ "title": "...", "bottom_line": "...", ... }
+JSON
 ```
 
 The command prints the brief id. If the dedupe key was already filed, it prints the existing id with `(existing)`. Validation errors list every problem at once; fix them and file again.
@@ -57,7 +61,7 @@ Do not block on the answer. Continue with work that does not depend on it, or fi
 agent-os brief show <id> --json     # status: open | decided | defaulted | withdrawn
 ```
 
-When decided, `decision.option` is the chosen key and `decision.note` holds any modification. A `modify` decision means: take that option, changed as the note says. After the deadline passes without an answer, the status becomes `defaulted` and you proceed with the default option.
+When decided, `decision.option` is the chosen key and `decision.note` holds any modification. A `modify` decision means: take that option, changed as the note says. Once the deadline has passed without an answer, the next read (`brief show`, the dashboard or the watcher) records the status as `defaulted`, with `decision.option` set to your default. Proceed with it. A late answer is refused, so what you did and what the log says never disagree.
 
 If the question goes away (CI recovered, PR closed), withdraw the brief:
 

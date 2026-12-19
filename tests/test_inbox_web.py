@@ -139,3 +139,75 @@ def test_brief_text_is_escaped(cfg, conn):
     client = TestClient(create_app(cfg), base_url="http://127.0.0.1:8377")
     html = client.get(f"/briefs/{bid}?open=1").text
     assert "<img src=x" not in html and "&lt;img" in html
+
+
+def test_rejected_decision_keeps_what_was_entered(seeded, conn):
+    client, bid = seeded
+    r = client.post(
+        f"/briefs/{bid}/decide", data={"action": "modify", "option": "C", "note": ""}, headers=HX
+    )
+    assert "modify needs a note" in r.text
+    assert 'value="C" checked' in r.text and 'value="B" checked' not in r.text
+
+
+def test_note_survives_rejection(seeded):
+    client, bid = seeded
+    r = client.post(
+        f"/briefs/{bid}/decide",
+        data={"action": "pick", "option": "Q", "note": "keep me"},
+        headers=HX,
+    )
+    assert ">keep me</textarea>" in r.text
+
+
+def test_overdue_brief_shows_default_applied(seeded, conn):
+    client, bid = seeded
+    conn.execute("UPDATE briefs SET deadline = '2000-01-01T00:00:00+00:00' WHERE id = ?", (bid,))
+    conn.commit()
+    html = client.get("/").text
+    assert f'id="brief-{bid}"' not in html  # defaulted, out of the inbox
+    assert service.get(conn, bid)["status"] == "defaulted"
+    r = client.post(f"/briefs/{bid}/decide", data={"action": "approve"}, headers=HX)
+    assert "default" in r.text.lower()
+
+
+def test_several_briefs_on_one_failed_item_count_once(seeded, conn):
+    client, _ = seeded
+    before = client.get("/").text
+    data = agent_brief(datetime.now(UTC))
+    for i in range(3):
+        data.update(work_item="acme/widgets#101", dedupe_key=f"extra-{i}")
+        service.file_brief(conn, parse_brief(data))
+    after = client.get("/").text
+
+    def needs_you(html):
+        import re
+
+        return int(
+            re.search(r'<span class="n">(\d+)</span>\s*<span class="label">Needs you', html).group(
+                1
+            )
+        )
+
+    assert needs_you(after) == needs_you(before)  # #101 already counted via its CI brief
+
+
+def test_deadline_shown_in_local_time(cfg, conn):
+    from agent_os.web.app import local_time
+
+    assert local_time("2026-12-20T17:00:00+00:00", "America/Los_Angeles") == "Sun 20 Dec 09:00 PST"
+    data = agent_brief(datetime.now(UTC))
+    bid = service.file_brief(conn, parse_brief(data)).id
+    cfg.timezone = "America/Los_Angeles"
+    html = (
+        TestClient(create_app(cfg), base_url="http://127.0.0.1:8377")
+        .get(f"/briefs/{bid}?open=1")
+        .text
+    )
+    assert "PST)" in html and "+00:00)" not in html
+
+
+def test_future_deadline_renders_as_in(seeded):
+    client, _ = seeded
+    html = client.get("/").text.split("Work items")[0]
+    assert ">in 23h<" in html or ">in 1d<" in html

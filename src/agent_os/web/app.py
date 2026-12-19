@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
@@ -83,6 +84,18 @@ SECURITY_HEADERS = {
 }
 
 
+def local_time(value: str | None, tz: str = "") -> str:
+    """A stored UTC time shown in the owner's zone, e.g. ``Sat 20 Dec 09:00 PST``."""
+    if not value:
+        return ""
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return value
+    local = dt.astimezone(ZoneInfo(tz)) if tz else dt.astimezone()
+    return local.strftime("%a %d %b %H:%M %Z")
+
+
 def make_env() -> Environment:
     env = Environment(
         loader=FileSystemLoader(HERE / "templates"),
@@ -143,23 +156,39 @@ class Dashboard:
             view["briefs"] = briefs
         return view
 
-    def brief_view(self, row: sqlite3.Row, open_: bool, error: str = "") -> dict[str, Any]:
+    def brief_view(
+        self,
+        row: sqlite3.Row,
+        open_: bool,
+        error: str = "",
+        selected: str | None = None,
+        note: str = "",
+    ) -> dict[str, Any]:
+        brief = brief_from_row(row)
         return {
             "row": row,
-            "brief": brief_from_row(row),
+            "brief": brief,
             "open": open_,
             "overdue": decisions.overdue(row),
             "error": error,
+            # Keep what the owner entered when a decision is rejected.
+            "selected": selected if brief.option(selected or "") else brief.recommendation,
+            "note": note,
         }
 
     def counts(self, conn: sqlite3.Connection) -> dict[str, int]:
         """Item statuses, with open decisions folded into "needs you" (no double count)."""
         counts = store.status_counts(conn)
+        # One per open item with open briefs that is not already "needs you", plus one
+        # per open brief with no open item.
         extra = conn.execute(
             """
-            SELECT COUNT(*) FROM briefs b LEFT JOIN work_items w ON w.id = b.work_item_id
-            WHERE b.status = 'open' AND (w.id IS NULL OR w.state != 'open'
-                                         OR w.status != 'needs_you')
+            SELECT
+              (SELECT COUNT(DISTINCT b.work_item_id) FROM briefs b
+                 JOIN work_items w ON w.id = b.work_item_id
+                 WHERE b.status = 'open' AND w.state = 'open' AND w.status != 'needs_you')
+            + (SELECT COUNT(*) FROM briefs b LEFT JOIN work_items w ON w.id = b.work_item_id
+                 WHERE b.status = 'open' AND (w.id IS NULL OR w.state != 'open'))
             """
         ).fetchone()[0]
         counts["needs_you"] += extra
@@ -167,6 +196,7 @@ class Dashboard:
         return counts
 
     def overview(self, conn: sqlite3.Connection, expanded: str | None) -> dict[str, Any]:
+        decisions.refresh(conn)  # apply defaults past their deadline, link new items
         item_ids = parse_open_ids(expanded)
         brief_ids = parse_open_ids(expanded, prefix="b")
         items = [self.item_view(conn, r, r["id"] in item_ids) for r in store.open_items(conn)]
@@ -199,6 +229,7 @@ def allowed_hosts(port: int) -> set[str]:
 def create_app(cfg: Config) -> FastAPI:
     app = FastAPI(title="agent-os", docs_url=None, redoc_url=None, openapi_url=None)
     env = make_env()
+    env.filters["localtime"] = lambda v: local_time(v, cfg.timezone)
     dash = Dashboard(cfg)
     hosts = allowed_hosts(cfg.port)
     origins = {f"http://{h}" for h in hosts}
@@ -246,6 +277,7 @@ def create_app(cfg: Config) -> FastAPI:
     @app.get("/briefs/{brief_id}", response_class=HTMLResponse)
     def brief(brief_id: int, open: int = 1) -> Response:  # noqa: A002
         with dash.connection() as conn:
+            decisions.expire_overdue(conn)
             row = decisions.get(conn, brief_id)
             if row is None:
                 return PlainTextResponse("not found", status_code=404)
@@ -269,7 +301,8 @@ def create_app(cfg: Config) -> FastAPI:
                     return PlainTextResponse("not found", status_code=404)
                 if row["status"] != "open":
                     return render("partials/brief_done.html", row=row, message=str(exc))
-                return render("partials/brief.html", b=dash.brief_view(row, True, str(exc)))
+                view = dash.brief_view(row, True, str(exc), selected=option, note=note)
+                return render("partials/brief.html", b=view)
             row = decisions.get(conn, brief_id)
             response = render("partials/brief_done.html", row=row, message=done_message(row))
             # Refresh counts and the rest of the page right away.

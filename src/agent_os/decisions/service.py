@@ -130,10 +130,17 @@ def decide(
     note = (note or "").strip()
     if action not in ACTIONS:
         raise DecisionError(f"action must be one of {ACTIONS}")
+    # Past its deadline the agent may already have taken the default; record that
+    # instead of a late answer the agent never saw.
+    expire_overdue(conn, now)
     with conn:
         row = get(conn, brief_id)
         if row is None:
             raise DecisionError(f"no brief {brief_id}")
+        if row["status"] == "defaulted":
+            raise DecisionError(
+                f"brief {brief_id} passed its deadline; default {row['decision_option']} applied"
+            )
         if row["status"] != "open":
             raise DecisionError(f"brief {brief_id} is already {row['status']}")
         brief = brief_from_row(row)
@@ -155,13 +162,28 @@ def decide(
             "seconds_to_decide": _seconds_between(row["created_at"], now),
             "decided_by": "owner",
         }
-        conn.execute(
-            "UPDATE briefs SET status = 'decided', decided_at = ?, decision_option = ?, "
-            "decision_action = ? WHERE id = ?",
-            (now, chosen.key, action, brief_id),
-        )
+        _close(conn, brief_id, "decided", now, chosen.key, action)
         _log(conn, brief_id, "decided", payload, now)
     return payload
+
+
+def _close(
+    conn: sqlite3.Connection,
+    brief_id: int,
+    status: str,
+    now: str,
+    option: str | None = None,
+    action: str | None = None,
+) -> None:
+    """Move an open brief to ``status``; the guard makes concurrent writers lose cleanly."""
+    cur = conn.execute(
+        "UPDATE briefs SET status = ?, decided_at = ?, decision_option = ?, decision_action = ? "
+        "WHERE id = ? AND status = 'open'",
+        (status, now, option, action, brief_id),
+    )
+    if cur.rowcount != 1:
+        row = get(conn, brief_id)
+        raise DecisionError(f"brief {brief_id} is already {row['status'] if row else 'gone'}")
 
 
 def withdraw(conn: sqlite3.Connection, brief_id: int, reason: str, now: str | None = None) -> None:
@@ -172,14 +194,16 @@ def withdraw(conn: sqlite3.Connection, brief_id: int, reason: str, now: str | No
             raise DecisionError(f"no brief {brief_id}")
         if row["status"] != "open":
             raise DecisionError(f"brief {brief_id} is already {row['status']}")
-        conn.execute(
-            "UPDATE briefs SET status = 'withdrawn', decided_at = ? WHERE id = ?", (now, brief_id)
-        )
+        _close(conn, brief_id, "withdrawn", now)
         _log(conn, brief_id, "withdrawn", {"reason": reason}, now)
 
 
 def expire_overdue(conn: sqlite3.Connection, now: str | None = None) -> list[int]:
-    """Apply the stated default to open briefs past their deadline (records only)."""
+    """Apply the stated default to open briefs past their deadline (records only).
+
+    Called lazily by every reader (dashboard, ``brief show``/``list``, the watcher)
+    so an agent polling its brief sees ``defaulted`` once the deadline passes.
+    """
     now = now or utcnow()
     now_dt = datetime.fromisoformat(now)
     expired = []
@@ -190,11 +214,13 @@ def expire_overdue(conn: sqlite3.Connection, now: str | None = None) -> list[int
         for row in rows:
             if datetime.fromisoformat(row["deadline"]) > now_dt:
                 continue
-            conn.execute(
+            cur = conn.execute(
                 "UPDATE briefs SET status = 'defaulted', decided_at = ?, decision_option = ?, "
-                "decision_action = 'default' WHERE id = ?",
+                "decision_action = 'default' WHERE id = ? AND status = 'open'",
                 (now, row["default_option"], row["id"]),
             )
+            if cur.rowcount != 1:
+                continue  # someone decided it in the meantime
             _log(
                 conn,
                 row["id"],
@@ -204,6 +230,27 @@ def expire_overdue(conn: sqlite3.Connection, now: str | None = None) -> list[int
             )
             expired.append(int(row["id"]))
     return expired
+
+
+def link_briefs(conn: sqlite3.Connection) -> int:
+    """Attach briefs filed before their work item was collected; returns how many."""
+    with conn:
+        cur = conn.execute(
+            """
+            UPDATE briefs SET work_item_id = (
+                SELECT w.id FROM work_items w WHERE w.external_id = briefs.work_item_ref
+                ORDER BY w.last_seen_at DESC LIMIT 1)
+            WHERE work_item_id IS NULL AND work_item_ref IS NOT NULL
+              AND EXISTS (SELECT 1 FROM work_items w WHERE w.external_id = briefs.work_item_ref)
+            """
+        )
+    return cur.rowcount
+
+
+def refresh(conn: sqlite3.Connection, now: str | None = None) -> None:
+    """Bring the cached projections up to date before reading briefs."""
+    expire_overdue(conn, now)
+    link_briefs(conn)
 
 
 def record_outcome(
@@ -259,7 +306,7 @@ def log_entries(
         params.append(brief_id)
     if since:
         sql += " AND created_at >= ?"
-        params.append(since)
+        params.append(since)  # callers pass UTC isoformat (see normalize_deadline)
     sql += " ORDER BY id"
     return [
         {

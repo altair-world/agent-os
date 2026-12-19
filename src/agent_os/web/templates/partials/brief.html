@@ -9,7 +9,7 @@
     <td class="title">{{ row.title }}</td>
     <td class="why">{{ row.bottom_line }}</td>
     <td>{{ row.recommendation }}. {{ brief.option(row.recommendation).label }}</td>
-    <td class="{% if b.overdue %}overdue{% else %}muted{% endif %}">{% if row.deadline %}{{ row.deadline | ago }}{% else %}none{% endif %}</td>
+    <td class="{% if b.overdue %}overdue{% else %}muted{% endif %}" title="{{ row.deadline | localtime }}">{% if row.deadline %}{{ row.deadline | ago }}{% else %}none{% endif %}</td>
     <td class="muted">{{ row.source }}</td>
   </tr>
   {% if b.open %}
@@ -18,7 +18,7 @@
       <div class="brief-body">
         <p class="bluf"><strong>Bottom line:</strong> {{ brief.bottom_line }}</p>
         {% if brief.deadline %}
-        <p><strong>Deadline:</strong> {{ brief.deadline | ago }} ({{ brief.deadline }}){% if brief.default_option %}; if no answer: <strong>{{ brief.default_option }}. {{ brief.option(brief.default_option).label }}</strong>{% endif %}</p>
+        <p><strong>Deadline:</strong> {{ brief.deadline | ago }} ({{ brief.deadline | localtime }}){% if brief.default_option %}; if no answer: <strong>{{ brief.default_option }}. {{ brief.option(brief.default_option).label }}</strong>{% endif %}</p>
         {% endif %}
         <h3>Situation</h3>
         <p class="pre">{{ brief.situation }}</p>
@@ -36,7 +36,7 @@
         <h3>Risk: {{ brief.risk_level }}, {{ brief.reversibility }}</h3>
         {% if brief.risk_notes %}<p>{{ brief.risk_notes }}</p>{% endif %}
         {% if brief.links %}
-        <p>{% for u in brief.links %}<a href="{{ u }}" target="_blank" rel="noopener">{{ u }}</a> {% endfor %}</p>
+        <p>{% for u in brief.links %}{% if u | safe_url %}<a href="{{ u | safe_url }}" target="_blank" rel="noopener noreferrer">{{ u }}</a>{% else %}{{ u }}{% endif %} {% endfor %}</p>
         {% endif %}
       </div>
       {% if b.error %}<p class="error">{{ b.error }}</p>{% endif %}
@@ -44,10 +44,10 @@
         <fieldset>
           <legend>Your decision</legend>
           {% for o in brief.options %}
-          <label class="opt"><input type="radio" name="option" value="{{ o.key }}"{% if o.key == brief.recommendation %} checked{% endif %}> {{ o.key }}. {{ o.label }}</label>
+          <label class="opt"><input type="radio" name="option" value="{{ o.key }}"{% if o.key == b.selected %} checked{% endif %}> {{ o.key }}. {{ o.label }}</label>
           {% endfor %}
           <label class="note">Reason or modification
-            <textarea name="note" rows="2" placeholder="Why, or what to change (required for Modify)"></textarea>
+            <textarea name="note" rows="2" placeholder="Why, or what to change (required for Modify)">{{ b.note }}</textarea>
           </label>
         </fieldset>
         <div class="actions">

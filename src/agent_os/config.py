@@ -11,6 +11,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 LOOPBACK_HOST = "127.0.0.1"
 DEFAULT_PORT = 8377
@@ -109,6 +110,11 @@ def apply_config(cfg: Config, data: dict[str, Any]) -> Config:
 
     general = _section(data, "general")
     cfg.timezone = _typed(general, "timezone", str, cfg.timezone, "general")
+    if cfg.timezone:
+        try:
+            ZoneInfo(cfg.timezone)
+        except (ValueError, ZoneInfoNotFoundError) as exc:
+            raise ConfigError(f"general.timezone {cfg.timezone!r} is not an IANA zone") from exc
 
     gh = _section(data, "github")
     g = cfg.github

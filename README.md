@@ -15,6 +15,7 @@ uv run agent-os init         # creates ~/.agent-os/{config.toml,agent-os.db}
 uv run agent-os collect      # first run records a baseline
 uv run agent-os serve        # http://127.0.0.1:8377/
 scripts/install-hooks.sh     # pre-commit guard against committing runtime data
+uv tool install --editable . # puts `agent-os` on PATH for agents in other repos
 ```
 
 To try it without touching your own data, seed a throwaway home with synthetic PRs and serve it:
@@ -53,7 +54,7 @@ agent-os brief decide <id> --approve | --pick B | --modify B --note "..."
 agent-os brief outcome <id> --result good|mixed|bad --note "..."
 agent-os brief withdraw <id> --reason "..."
 agent-os brief import                        # open briefs for failing CI, review requests, conflicts
-agent-os brief expire                        # apply defaults past their deadline (records only)
+agent-os brief expire                        # apply defaults past their deadline (every read does this too)
 agent-os brief schema                        # JSON Schema for the brief
 ```
 

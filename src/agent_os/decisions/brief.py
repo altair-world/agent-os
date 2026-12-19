@@ -13,6 +13,7 @@ import string
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 RISK_LEVELS = ("low", "medium", "high")
@@ -133,7 +134,7 @@ def parse_brief(data: Any, tz: str = "") -> Brief:
         if not isinstance(raw, dict):
             errors.append(f"option {expected} must be an object")
             continue
-        key = raw.get("key", expected)
+        key = raw.get("key")
         if key != expected:
             errors.append(f"option {i + 1} must have key {expected!r} (options are A, B, C ...)")
         label = raw.get("label")
@@ -148,43 +149,48 @@ def parse_brief(data: Any, tz: str = "") -> Brief:
     keys = {o.key for o in options}
 
     recommendation = data.get("recommendation")
-    if recommendation not in keys:
+    if not isinstance(recommendation, str) or recommendation not in keys:
         errors.append(f"recommendation must be one of the option keys {sorted(keys)}")
     recommendation_why = _text(data, "recommendation_why", errors)
     risk_level = data.get("risk_level")
-    if risk_level not in RISK_LEVELS:
+    if not isinstance(risk_level, str) or risk_level not in RISK_LEVELS:
         errors.append(f"risk_level must be one of {RISK_LEVELS}")
     reversibility = data.get("reversibility")
-    if reversibility not in REVERSIBILITY:
+    if not isinstance(reversibility, str) or reversibility not in REVERSIBILITY:
         errors.append(f"reversibility must be one of {REVERSIBILITY}")
     risk_notes = _text(data, "risk_notes", errors, required=False)
 
     deadline = data.get("deadline")
-    if deadline is not None:
-        if not isinstance(deadline, str):
-            errors.append("deadline must be an ISO 8601 string")
+    if not isinstance(deadline, str) or not deadline.strip():
+        errors.append("deadline is required: an ISO 8601 time (no offset = local time)")
+        deadline = None
+    else:
+        try:
+            deadline = normalize_deadline(deadline, tz)
+        except (ValueError, KeyError):
+            errors.append(f"deadline {deadline!r} is not an ISO 8601 time")
             deadline = None
-        else:
-            try:
-                deadline = normalize_deadline(deadline, tz)
-            except ValueError:
-                errors.append(f"deadline {deadline!r} is not ISO 8601")
-                deadline = None
     default_option = data.get("default_option")
-    if default_option is not None and default_option not in keys:
-        errors.append("default_option must be one of the option keys")
-    if default_option is not None and deadline is None:
-        errors.append("default_option needs a deadline")
-    if deadline is not None and default_option is None:
-        errors.append("a deadline needs a default_option (what happens if nobody answers)")
+    if not isinstance(default_option, str) or default_option not in keys:
+        errors.append("default_option is required: the option key taken if nobody answers")
 
     links = data.get("links", [])
     if not isinstance(links, list) or not all(isinstance(u, str) for u in links):
         errors.append("links must be a list of strings")
         links = []
+    for u in links:
+        if urlsplit(u).scheme not in ("http", "https"):
+            errors.append(f"link {u[:60]!r} must be an http(s) URL")
+    optional: dict[str, str | None] = {}
     for key in ("work_item", "source", "dedupe_key"):
-        if data.get(key) is not None and not isinstance(data.get(key), str):
+        value = data.get(key)
+        if value is not None and not isinstance(value, str):
             errors.append(f"{key} must be a string")
+            value = None
+        value = value.strip() if isinstance(value, str) else None
+        if key == "dedupe_key" and value == "":
+            errors.append("dedupe_key must not be empty (leave it out instead)")
+        optional[key] = value or None
 
     if errors:
         raise BriefError("; ".join(errors))
@@ -200,9 +206,9 @@ def parse_brief(data: Any, tz: str = "") -> Brief:
         risk_notes=risk_notes,
         deadline=deadline,
         default_option=default_option,
-        work_item=data.get("work_item"),
-        source=data.get("source") or "agent",
-        dedupe_key=data.get("dedupe_key"),
+        work_item=optional["work_item"],
+        source=optional["source"] or "agent",
+        dedupe_key=optional["dedupe_key"],
         links=list(links),
     )
 
@@ -254,6 +260,8 @@ def json_schema() -> dict[str, Any]:
             "recommendation_why",
             "risk_level",
             "reversibility",
+            "deadline",
+            "default_option",
         ],
         "properties": {
             "title": {"type": "string", "maxLength": 120},
@@ -265,11 +273,18 @@ def json_schema() -> dict[str, Any]:
             "risk_level": {"type": "string", "enum": list(RISK_LEVELS)},
             "reversibility": {"type": "string", "enum": list(REVERSIBILITY)},
             "risk_notes": {"type": "string"},
-            "deadline": {"type": "string", "format": "date-time"},
+            "deadline": {
+                "type": "string",
+                "description": "ISO 8601 time; without an offset it is local time",
+            },
             "default_option": {"type": "string", "enum": list(OPTION_KEYS)},
             "work_item": {"type": "string", "description": "e.g. owner/repo#123"},
             "source": {"type": "string", "description": "who files it, e.g. agent name"},
-            "dedupe_key": {"type": "string", "description": "same key = same brief, filed once"},
-            "links": {"type": "array", "items": {"type": "string"}},
+            "dedupe_key": {
+                "type": "string",
+                "minLength": 1,
+                "description": "same key = same brief, filed once",
+            },
+            "links": {"type": "array", "items": {"type": "string", "pattern": "^https?://"}},
         },
     }
