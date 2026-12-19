@@ -1,0 +1,33 @@
+// Small helpers for the one-page dashboard. HTMX does the swapping.
+window.AgentOS = {
+  // Ids of expanded rows, so a live refresh keeps them expanded.
+  openIds() {
+    return Array.from(document.querySelectorAll("tbody.item.open"))
+      .map((el) => el.dataset.id)
+      .join(",");
+  },
+  // Skip a refresh while the owner is typing or has a form open.
+  idle() {
+    const el = document.activeElement;
+    if (el && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName)) return false;
+    if (document.querySelector("form.dirty")) return false;
+    return true;
+  },
+  closeAll() {
+    document.querySelectorAll("tbody.open [data-close]").forEach((btn) => btn.click());
+    document.querySelectorAll("tbody.item.open button.close").forEach((btn) => btn.click());
+  },
+};
+
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") {
+    window.AgentOS.closeAll();
+  } else if (ev.key === "Enter" && ev.target.matches("tr.summary")) {
+    ev.target.click();
+  }
+});
+
+document.addEventListener("input", (ev) => {
+  const form = ev.target.closest("form");
+  if (form) form.classList.add("dirty");
+});

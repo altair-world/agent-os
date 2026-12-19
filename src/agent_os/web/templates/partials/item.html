@@ -1,0 +1,38 @@
+{% set row = it.row %}
+<tbody id="item-{{ row.id }}" class="item status-{{ row.status }}{% if it.open %} open{% endif %}" data-id="{{ row.id }}">
+  <tr class="summary"
+      hx-get="/items/{{ row.id }}?open={{ 0 if it.open else 1 }}"
+      hx-target="#item-{{ row.id }}" hx-swap="outerHTML"
+      tabindex="0" aria-expanded="{{ 'true' if it.open else 'false' }}">
+    <td><span class="chip chip-{{ row.status }}">{{ STATUS_LABELS[row.status] }}</span></td>
+    <td class="ext">{{ row.external_id }}</td>
+    <td class="title">{{ row.title }}{% if it.details.is_draft %} <span class="tag">draft</span>{% endif %}</td>
+    <td>{% for r in it.roles %}<span class="tag">{{ r }}</span>{% endfor %}</td>
+    <td><span class="ci ci-{{ row.ci_state or 'none' }}">{{ row.ci_state or "none" }}</span></td>
+    <td class="why">{{ row.status_reason }}</td>
+    <td class="muted">{{ (row.external_updated_at or row.changed_at) | ago }}</td>
+  </tr>
+  {% if it.open %}
+  <tr class="detail">
+    <td colspan="7">
+      {% include "partials/detail_" ~ (row.kind if row.kind in ["pull_request"] else "generic") ~ ".html" %}
+      <div class="events">
+        <h3>Recent events</h3>
+        {% for ev in it.events %}
+        <div class="event{% if ev.needs_judgment %} judgment{% endif %}">
+          <span class="muted">{{ ev.created_at | ago }}</span>
+          <span class="tag">{{ ev.kind }}</span> {{ ev.summary }}
+        </div>
+        {% else %}
+        <div class="muted">No events yet.</div>
+        {% endfor %}
+      </div>
+      <div class="actions">
+        {% if row.url %}<a href="{{ row.url }}" target="_blank" rel="noopener">Open on {{ row.source_id }}</a>{% endif %}
+        <button class="close"
+                hx-get="/items/{{ row.id }}?open=0" hx-target="#item-{{ row.id }}" hx-swap="outerHTML">Close (Esc)</button>
+      </div>
+    </td>
+  </tr>
+  {% endif %}
+</tbody>

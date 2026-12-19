@@ -1,0 +1,8 @@
+#!/bin/sh
+# Refuse commits that stage runtime data (databases, data dirs, logs, real config).
+# Install with: scripts/install-hooks.sh
+cd "$(git rev-parse --show-toplevel)" || exit 1
+if command -v uv >/dev/null 2>&1; then
+  exec uv run --quiet python -m agent_os.privacy_guard --staged
+fi
+PYTHONPATH=src exec python3 -m agent_os.privacy_guard --staged

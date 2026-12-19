@@ -1,0 +1,39 @@
+<main id="overview"
+      hx-get="/fragments/overview"
+      hx-trigger="every {{ refresh_seconds }}s [AgentOS.idle()]"
+      hx-vals="js:{expanded: AgentOS.openIds()}"
+      hx-swap="outerHTML"
+      hx-disinherit="*">
+  <section class="counts" aria-label="Counts">
+    {% for key in ["needs_you", "failed", "running", "waiting"] %}
+    <div class="count count-{{ key }}{% if key == 'waiting' %} minor{% endif %}">
+      <span class="n">{{ counts[key] }}</span>
+      <span class="label">{{ STATUS_LABELS[key] }}</span>
+    </div>
+    {% endfor %}
+    <div class="sources">
+      {% for s in sources %}
+      <span class="source source-{{ s.last_status or 'never' }}"
+            title="{{ s.last_error or '' }}">{{ s.id }}: {{ s.last_status or "never collected" }}{% if s.last_collected_at %}, {{ s.last_collected_at | ago }}{% endif %}</span>
+      {% else %}
+      <span class="source source-never">no source collected yet: run <code>agent-os collect</code></span>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="items" aria-label="Work items">
+    <h2>Work items <span class="muted">({{ items | length }})</span></h2>
+    {% if items %}
+    <table class="grid">
+      <thead>
+        <tr><th>Status</th><th>Item</th><th>Title</th><th>Role</th><th>CI</th><th>Why</th><th>Updated</th></tr>
+      </thead>
+      {% for it in items %}
+      {% include "partials/item.html" %}
+      {% endfor %}
+    </table>
+    {% else %}
+    <p class="empty">Nothing is being watched yet.</p>
+    {% endif %}
+  </section>
+</main>

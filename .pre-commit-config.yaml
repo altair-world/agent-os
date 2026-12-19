@@ -1,0 +1,10 @@
+# For people who use the pre-commit tool; scripts/install-hooks.sh does the same without it.
+repos:
+  - repo: local
+    hooks:
+      - id: privacy-guard
+        name: refuse runtime data (db, data dirs, logs, real config)
+        entry: uv run --quiet python -m agent_os.privacy_guard --staged
+        language: system
+        pass_filenames: false
+        always_run: true

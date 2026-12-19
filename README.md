@@ -1,2 +1,80 @@
 # agent-os
-Local-first personal agent OS: one-page overview, decision inbox and log, deterministic watchers, shadow-run reviews
+
+A local-first "personal agent OS" for a solo builder who runs many coding agents. One page shows the state of everything; enter a row, look, exit back to the overview.
+
+Today it watches GitHub: your open PRs, PRs that request your review, and the CI on both. Everything runs on your machine, and the data stays there.
+
+## Setup
+
+Needs Python 3.12+, [uv](https://docs.astral.sh/uv/) and a signed-in [GitHub CLI](https://cli.github.com/) (`gh auth status`).
+
+```sh
+git clone https://github.com/altair-world/agent-os && cd agent-os
+uv sync
+uv run agent-os init         # creates ~/.agent-os/{config.toml,agent-os.db}
+uv run agent-os collect      # first run records a baseline
+uv run agent-os serve        # http://127.0.0.1:8377/
+scripts/install-hooks.sh     # pre-commit guard against committing runtime data
+```
+
+To try it without touching your own data: `uv run agent-os demo --scenarios base changed`, then `uv run agent-os --home "$TMPDIR/agent-os-demo" serve`.
+
+## Configuration
+
+`~/.agent-os/config.toml` (template: [`src/agent_os/config.example.toml`](src/agent_os/config.example.toml)). `AGENT_OS_HOME` or `--home` points at another data directory.
+
+- `[github]`: `include_authored`, `include_review_requested`, and `repos` / `orgs` to narrow the watch set (empty = every repo the account can see).
+- `[dashboard]`: `port` and `refresh_seconds`. The host is always 127.0.0.1.
+
+## Architecture
+
+```
+            gh api graphql (one search per role/scope)
+                     │
+ ┌───────────────────▼──────────────────┐
+ │ source adapters (sources/*.py)       │  collect() -> snapshots
+ │   github  · (orca, claude, linear …) │  diff(old, new) -> events
+ └───────────────────┬──────────────────┘
+                     │
+ ┌───────────────────▼──────────────────┐
+ │ collector (collect.py)               │  store snapshot, diff against last
+ │   baseline on first run              │  state, record events once
+ └───────────────────┬──────────────────┘   (dedupe key per event)
+                     │
+        ~/.agent-os/agent-os.db (SQLite, WAL)
+        sources · work_items · events · collect_runs
+                     │
+ ┌───────────────────▼──────────────────┐
+ │ dashboard (web/, FastAPI + HTMX)     │  one page: counts, one row per item,
+ │   127.0.0.1 only                     │  expand/collapse in place, live refresh
+ └──────────────────────────────────────┘
+```
+
+Every work item has one status from a shared vocabulary: `failed`, `needs_you`, `running`, `waiting`. The top counts sum these. The adapter decides the mapping. For a PR: failing CI on your PR is `failed`; a review request, a merge conflict, requested changes or an approved green PR is `needs_you`; running checks is `running`; anything else is `waiting`.
+
+The dashboard polls one fragment every `refresh_seconds`. It sends the ids of expanded rows, so they stay open, and it skips a refresh while you are typing. Esc collapses open rows.
+
+## Adding a source adapter
+
+1. Create `src/agent_os/sources/<name>.py` with a class that has `id`, `kind` and three methods (see `SourceAdapter` in [`sources/base.py`](src/agent_os/sources/base.py)):
+   - `collect() -> CollectResult`: the current snapshot of every watched item. Set `complete=False` if the listing was truncated, so unseen items are not marked gone.
+   - `state_key(snapshot) -> dict`: the fields whose change is a real state change (no timestamps).
+   - `diff(old, new) -> list[EventDraft]`: what a change means. Mark events that need the owner's judgment with `needs_judgment=True`, and give them a `dedupe_key` so they fire once.
+   - Optional `reconcile(old, new)`: carry facts the source reports only intermittently. GitHub uses it for its lazy `mergeable` state.
+2. Register a factory in `FACTORIES` in [`sources/__init__.py`](src/agent_os/sources/__init__.py) and add a config section that turns it on.
+3. Add synthetic fixtures and tests next to `tests/test_github_source.py`. Never record real responses.
+
+## Privacy
+
+The repository is public; your data is not. The database, logs, config and anything collected from GitHub live in `~/.agent-os/` (mode 700), outside git. The repo ships only `*.example` config and synthetic data with made-up names (`acme/widgets`, `octo-dev`).
+
+`.gitignore` excludes runtime files. `python -m agent_os.privacy_guard` refuses commits that stage a database, data directory, log, real config, canvas or JSONL log, or a file with a home-directory path or token. It runs from `scripts/install-hooks.sh`, `.pre-commit-config.yaml`, the test suite and CI.
+
+The dashboard binds to 127.0.0.1 and has no auth. It refuses requests whose `Host` is not local (DNS rebinding), and refuses state-changing requests without the HTMX header and a same-origin `Origin` (cross-site forms).
+
+## Development
+
+```sh
+uv run pytest
+uv run ruff check . && uv run ruff format --check .
+```
