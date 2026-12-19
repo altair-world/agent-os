@@ -43,6 +43,8 @@ class Config:
     port: int = DEFAULT_PORT
     refresh_seconds: int = 15
     timezone: str = ""
+    # Obsidian vault root. agent-os writes only inside <vault>/agent-os/.
+    vault: Path | None = None
     github: GitHubConfig = field(default_factory=GitHubConfig)
 
     @property
@@ -115,6 +117,10 @@ def apply_config(cfg: Config, data: dict[str, Any]) -> Config:
             ZoneInfo(cfg.timezone)
         except (ValueError, ZoneInfoNotFoundError) as exc:
             raise ConfigError(f"general.timezone {cfg.timezone!r} is not an IANA zone") from exc
+
+    vault = _section(data, "vault")
+    vault_path = _typed(vault, "path", str, "", "vault")
+    cfg.vault = Path(vault_path).expanduser() if vault_path else None
 
     gh = _section(data, "github")
     g = cfg.github

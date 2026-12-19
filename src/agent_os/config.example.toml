@@ -5,6 +5,11 @@
 # IANA time zone for "today" and the nightly shadow run; empty = system local time.
 timezone = ""
 
+[vault]
+# Obsidian vault for whiteboards and cards. agent-os writes only inside <vault>/agent-os/.
+# Empty = no boards. Example: path = "~/Documents/MyVault"
+path = ""
+
 [dashboard]
 # The dashboard always binds to 127.0.0.1; only the port is configurable.
 port = 8377

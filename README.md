@@ -60,6 +60,29 @@ agent-os brief schema                        # JSON Schema for the brief
 
 Agents learn the format from the Claude Code skill [`skills/decision-brief/SKILL.md`](skills/decision-brief/SKILL.md). Copy or symlink it into `~/.claude/skills/` or a project's `.claude/skills/`. A brief with a `dedupe_key` is filed once, however often an agent retries. The importer uses the same keys as the collector's events, so a CI failure or review request opens one brief, whichever path reaches it first.
 
+## Whiteboards and cards
+
+Each work item and each decision gets a whiteboard: a [JSON Canvas 1.0](https://jsoncanvas.org/spec/1.0/) file in your Obsidian vault, under `<vault>/agent-os/boards/`. Set `[vault] path` in the config. agent-os writes only inside `<vault>/agent-os/`. Every path is checked, and anything that resolves outside, including through `..` or a symlink, is refused.
+
+- **Work board** (`work-github-<repo>-<n>.canvas`): a summary card on top for you (status, why, CI, review and merge, link). Below it are lanes for agents: **Checks**, **Timeline** (events, chained), **Decisions** (linked to their decision boards), then **Plan**, **Reasoning** and **Progress**, which agents fill in, and **Cards**.
+- **Decision board** (`decision-<id>.canvas`): bottom line, situation, the options in a row (recommended in cyan, chosen in green), recommendation, risk and deadline, your decision, and the outcome. Once decided, a precedent card goes into `cards/`.
+- **Cards** (`<vault>/agent-os/cards/*.md`): reusable knowledge as Markdown notes with `source` / `captured` / `tags` frontmatter. They link to their boards with wikilinks, and boards embed them as file nodes.
+
+Regenerating a board replaces only the nodes agent-os generated (their ids start with `ae05`). Notes added by agents or by you are kept, and their lanes grow to fit them. Rows on the dashboard link to their board through `obsidian://` URLs.
+
+```sh
+agent-os board open owner/repo#123                       # create/refresh; prints the path and an obsidian:// link
+agent-os board note owner/repo#123 --lane plan --text "Reproduce the failure"
+agent-os card --title "..." --body "..." --board owner/repo#123
+agent-os board sync                                      # regenerate all boards
+agent-os board validate path/to/board.canvas
+agent-os board distill [--min-support 3]                 # template proposals from recurring steps
+```
+
+Agents follow [`skills/whiteboard-first/SKILL.md`](skills/whiteboard-first/SKILL.md): open the board and write the plan before touching code, then keep reasoning and progress current.
+
+`board distill` reads every work board, normalizes the first line of each agent note, and keeps the steps that recur on at least `--min-support` boards. It writes a proposal canvas and an explanatory note to `<vault>/agent-os/templates/proposals/`. Nothing is applied. A proposal becomes the template for new boards only when you move it to `<vault>/agent-os/templates/work.canvas`.
+
 ## Architecture
 
 ```
@@ -80,6 +103,8 @@ Agents learn the format from the Claude Code skill [`skills/decision-brief/SKILL
                      │
         decisions/: briefs · decision_log (append-only)
           ▲ agents: agent-os brief file        ▲ importer: events -> briefs
+                     │
+        boards/: JSON Canvas boards + cards -> <vault>/agent-os/ (only there)
                      │
  ┌───────────────────▼──────────────────┐
  │ dashboard (web/, FastAPI + HTMX)     │  one page: counts, decision inbox,

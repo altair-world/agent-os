@@ -43,3 +43,13 @@ document.addEventListener("input", (ev) => {
   const form = ev.target.closest("form");
   if (form) form.classList.add("dirty");
 });
+
+// A board link inside a row opens Obsidian without also toggling the row.
+// (Capture phase, so it runs before htmx's click handler on the row.)
+document.addEventListener(
+  "click",
+  (ev) => {
+    if (ev.target.closest && ev.target.closest("a.board")) ev.stopPropagation();
+  },
+  true,
+);
