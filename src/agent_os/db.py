@@ -121,6 +121,49 @@ MIGRATIONS: list[tuple[int, str]] = [
         BEGIN SELECT RAISE(ABORT, 'briefs are kept as review material'); END;
         """,
     ),
+    (
+        3,
+        """
+        -- Every claude -p call: why it happened and what it cost.
+        CREATE TABLE wakes (
+            id                    INTEGER PRIMARY KEY,
+            started_at            TEXT NOT NULL,
+            purpose               TEXT NOT NULL,
+            reason                TEXT NOT NULL,
+            ref                   TEXT,
+            ok                    INTEGER NOT NULL,
+            model                 TEXT,
+            input_tokens          INTEGER NOT NULL DEFAULT 0,
+            output_tokens         INTEGER NOT NULL DEFAULT 0,
+            cache_read_tokens     INTEGER NOT NULL DEFAULT 0,
+            cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+            cost_usd              REAL NOT NULL DEFAULT 0,
+            duration_ms           INTEGER NOT NULL DEFAULT 0,
+            error                 TEXT
+        );
+        CREATE INDEX wakes_started ON wakes(started_at);
+
+        CREATE TABLE watch_runs (
+            id               INTEGER PRIMARY KEY,
+            watcher          TEXT NOT NULL,
+            started_at       TEXT NOT NULL,
+            finished_at      TEXT,
+            status           TEXT NOT NULL,
+            changed          INTEGER NOT NULL DEFAULT 0,
+            events           INTEGER NOT NULL DEFAULT 0,
+            judgment_events  INTEGER NOT NULL DEFAULT 0,
+            briefs_filed     INTEGER NOT NULL DEFAULT 0,
+            briefs_deduped   INTEGER NOT NULL DEFAULT 0,
+            briefs_withdrawn INTEGER NOT NULL DEFAULT 0,
+            briefs_defaulted INTEGER NOT NULL DEFAULT 0,
+            ai_calls         INTEGER NOT NULL DEFAULT 0,
+            tokens           INTEGER NOT NULL DEFAULT 0,
+            summary          TEXT,
+            error            TEXT
+        );
+        CREATE INDEX watch_runs_started ON watch_runs(watcher, started_at);
+        """,
+    ),
 ]
 
 

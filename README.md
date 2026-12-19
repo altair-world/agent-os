@@ -83,9 +83,34 @@ Agents follow [`skills/whiteboard-first/SKILL.md`](skills/whiteboard-first/SKILL
 
 `board distill` reads every work board, normalizes the first line of each agent note, and keeps the steps that recur on at least `--min-support` boards. It writes a proposal canvas and an explanatory note to `<vault>/agent-os/templates/proposals/`. Nothing is applied. A proposal becomes the template for new boards only when you move it to `<vault>/agent-os/templates/work.canvas`.
 
+## Watchers (Dagu)
+
+Waiting is done by scheduled, deterministic scripts, so no agent blocks on an external reply. [Dagu](https://dagu.sh) runs them and keeps their run history, which cron does not.
+
+`agent-os watch github` is one watcher run. It collects, diffs against stored state, and exits. If nothing changed, nothing happens: **zero AI calls**, logged as `watch github: no state change; ai_calls=0`. For each new event that needs judgment (a CI failure on your PR, a review request, a merge conflict, requested changes), it:
+
+1. checks whether a brief with that event's dedupe key already exists. If one does, nothing is sent and no AI is woken. This is the one stable outbound interface, so the same event never produces two briefs;
+2. drafts the brief from a deterministic template and wakes `claude -p` **once** to sharpen the wording (`[ai] max_wakes_per_run` caps this). The template keeps control of the dedupe key, deadline, default and links. If the reply is unusable, the template is filed;
+3. files it into the decision inbox.
+
+A run also applies defaults past their deadline, withdraws the watcher's own briefs whose condition cleared (CI green again, request gone, PR merged), and refreshes the affected boards. Every run is a `watch_runs` row. Every wake is a `wakes` row with its reason, tokens and cost. The dashboard shows the last run and a 24-hour summary: runs, runs with zero AI calls, wakes, tokens.
+
+`claude -p` runs with `--tools ""`, `--strict-mcp-config` and `--no-session-persistence`, in an empty temp directory, on your own `claude` login. No API key is stored anywhere.
+
+```sh
+brew install dagu
+scripts/install-dagu.sh          # renders dags/*.yaml into Dagu's DAGs dir and validates them
+brew services start dagu         # scheduler + UI now and at every login (launchd)
+dagu start agent-os-github-watch # one run by hand; history at http://127.0.0.1:8080/
+```
+
+`install-dagu.sh` fills in this checkout's path, the data directory and a `PATH` that finds `uv`, `gh` and `claude`. The rendered files hold paths on your machine, so they stay in Dagu's directory, outside git. Set `AGENT_OS_REPO=~/path/to/long-lived/clone` to point the DAGs at a clone that outlives worktrees. Each run first does `git pull --ff-only` there, so merged PRs take effect. Dagu binds to 127.0.0.1 by default. On first visit, its UI asks you to create an admin account; alternatively, set `auth.mode: none` in `~/.config/dagu/config.yaml`. `scripts/install-dagu.sh --uninstall` removes the DAGs.
+
 ## Architecture
 
 ```
+  Dagu schedule ──> agent-os watch github  (*/10 min; diff, exit; claude -p only on judgment)
+                     │
             gh api graphql (one search per role/scope)
                      │
  ┌───────────────────▼──────────────────┐

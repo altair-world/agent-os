@@ -13,7 +13,7 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -28,6 +28,7 @@ from agent_os.config import LOOPBACK_HOST, Config
 from agent_os.db import connect
 from agent_os.decisions import service as decisions
 from agent_os.decisions.brief import brief_from_row
+from agent_os.watch import savings
 
 HERE = Path(__file__).parent
 STATUS_LABELS = {
@@ -209,8 +210,10 @@ class Dashboard:
         brief_ids = parse_open_ids(expanded, prefix="b")
         items = [self.item_view(conn, r, r["id"] in item_ids) for r in store.open_items(conn)]
         briefs = [self.brief_view(r, r["id"] in brief_ids) for r in decisions.open_briefs(conn)]
+        day_ago = (datetime.now(UTC) - timedelta(days=1)).isoformat(timespec="seconds")
         return {
             "counts": self.counts(conn),
+            "watch": savings(conn, since=day_ago),
             "items": items,
             "briefs": briefs,
             "sources": store.sources(conn),

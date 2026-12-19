@@ -1,0 +1,23 @@
+# agent-os GitHub watcher. scripts/install-dagu.sh copies this into Dagu's DAGs
+# directory and fills in the __PLACEHOLDERS__ (paths on this machine stay out of git).
+description: >-
+  agent-os: diff open PRs and CI on GitHub; file a decision brief for each new
+  CI failure, review request, conflict or change request. Wakes claude -p only to
+  draft such a brief, so unchanged state costs zero AI calls.
+tags: [agent-os]
+schedule: "*/10 * * * *"
+overlap_policy: skip
+catchup_window: ""
+hist_retention_days: 30
+timeout_sec: 900
+env:
+  - AGENT_OS_REPO: "__AGENT_OS_REPO__"
+  - AGENT_OS_HOME: "__AGENT_OS_HOME__"
+  - PATH: "__PATH__"
+steps:
+  # Keep the checkout current with merged PRs; a dirty or diverged checkout is left alone.
+  - id: update
+    run: git -C "$AGENT_OS_REPO" pull -q --ff-only || true
+  - id: watch
+    run: uv run --quiet --project "$AGENT_OS_REPO" agent-os watch github
+    depends: [update]

@@ -24,3 +24,12 @@ repos = []                       # e.g. ["owner/name"]
 orgs = []                        # e.g. ["my-org"]
 max_items = 200
 gh_command = "gh"
+
+[ai]
+# The watcher wakes the local `claude` CLI (`claude -p`, your own login; no API keys) only
+# to draft a brief for a new event that needs judgment. Unchanged state costs nothing.
+enabled = true
+command = "claude"
+model = ""               # empty = claude's default model
+timeout_sec = 180
+max_wakes_per_run = 5    # beyond this, briefs use the deterministic template

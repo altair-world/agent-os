@@ -20,6 +20,10 @@
       {% else %}
       <span class="source source-never">no source collected yet: run <code>agent-os collect</code></span>
       {% endfor %}
+      {% if watch.last %}
+      <span class="source source-{{ watch.last.status }}" title="{{ watch.last.summary or '' }}">watcher: {{ watch.last.status }}, {{ watch.last.started_at | ago }}</span>
+      <span class="muted watch-stats">24h: {{ watch.runs }} runs, {{ watch.zero_ai }} with zero AI calls · {{ watch.wakes }} wake{{ "s" if watch.wakes != 1 }}, {{ "{:,}".format(watch.wake_tokens) }} tokens{% if watch.cost_usd %} (${{ "%.2f" | format(watch.cost_usd) }}){% endif %}</span>
+      {% endif %}
     </div>
   </section>
 

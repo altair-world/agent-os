@@ -316,6 +316,22 @@ def cmd_card(cfg: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_watch(cfg: Config, args: argparse.Namespace) -> int:
+    """One deterministic watcher run (Dagu runs this every 10 minutes)."""
+    from agent_os.ai import Claude
+    from agent_os.watch import run_watch
+
+    adapters = [a for a in build_adapters(cfg) if a.id == args.source]
+    if not adapters:
+        print(f"error: source {args.source!r} is not enabled", file=sys.stderr)
+        return 2
+    asker = Claude(cfg.ai) if cfg.ai.enabled and not args.no_ai else None
+    with open_db(cfg.db_path) as conn:
+        summary = run_watch(conn, cfg, adapters, asker, watcher=args.source)
+    print(summary.line())
+    return 0 if summary.ok else 1
+
+
 def cmd_log(cfg: Config, args: argparse.Namespace) -> int:
     """Export the append-only decision log as JSON Lines."""
     from agent_os.decisions import service
@@ -402,6 +418,10 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--tag", action="append")
     c.add_argument("--source", default="agent-os card")
 
+    p = sub.add_parser("watch", help="one watcher run: diff, file briefs for new judgment events")
+    p.add_argument("source", nargs="?", default="github", choices=["github"])
+    p.add_argument("--no-ai", action="store_true", help="use templates only; never wake claude")
+
     p = sub.add_parser("log", help="export the decision log as JSON Lines")
     p.add_argument("--brief", type=int)
     p.add_argument("--since", help="ISO 8601 time; without an offset it is local time")
@@ -418,6 +438,7 @@ COMMANDS = {
     "brief": cmd_brief,
     "board": cmd_board,
     "card": cmd_card,
+    "watch": cmd_watch,
     "log": cmd_log,
     "demo": cmd_demo,
 }

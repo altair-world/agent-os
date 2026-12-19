@@ -38,6 +38,18 @@ class GitHubConfig:
 
 
 @dataclass
+class AIConfig:
+    """Headless ``claude -p`` calls, using the owner's own claude login (no API keys)."""
+
+    enabled: bool = True
+    command: str = "claude"
+    model: str = ""  # empty = claude's default
+    timeout_sec: int = 180
+    # At most this many wakes per watcher run; further briefs use the template.
+    max_wakes_per_run: int = 5
+
+
+@dataclass
 class Config:
     home: Path
     port: int = DEFAULT_PORT
@@ -46,6 +58,7 @@ class Config:
     # Obsidian vault root. agent-os writes only inside <vault>/agent-os/.
     vault: Path | None = None
     github: GitHubConfig = field(default_factory=GitHubConfig)
+    ai: AIConfig = field(default_factory=AIConfig)
 
     @property
     def db_path(self) -> Path:
@@ -136,6 +149,16 @@ def apply_config(cfg: Config, data: dict[str, Any]) -> Config:
     for repo in g.repos:
         if repo.count("/") != 1:
             raise ConfigError(f"github.repos entry {repo!r} must look like owner/name")
+    ai = _section(data, "ai")
+    a = cfg.ai
+    a.enabled = _typed(ai, "enabled", bool, a.enabled, "ai")
+    a.command = _typed(ai, "command", str, a.command, "ai")
+    a.model = _typed(ai, "model", str, a.model, "ai")
+    a.timeout_sec = _typed(ai, "timeout_sec", int, a.timeout_sec, "ai")
+    a.max_wakes_per_run = _typed(ai, "max_wakes_per_run", int, a.max_wakes_per_run, "ai")
+    if a.timeout_sec < 10 or a.max_wakes_per_run < 0:
+        raise ConfigError("ai.timeout_sec must be >= 10 and ai.max_wakes_per_run >= 0")
+
     if not 1 <= cfg.port <= 65535:
         raise ConfigError("dashboard.port must be between 1 and 65535")
     if cfg.refresh_seconds < 2:
