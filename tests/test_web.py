@@ -26,7 +26,9 @@ def test_index_shows_counts_and_rows(client):
     html = r.text
     assert 'class="count count-needs_you' in html
     assert "acme/widgets#101" in html and "Add retry to webhook sender" in html
-    assert 'hx-trigger="every 15s [AgentOS.idle()]"' in html
+    assert (
+        'hx-trigger="every 15s [AgentOS.idle()], agentos-refresh[AgentOS.idle()] from:body"' in html
+    )
     # Collapsed by default: no detail rows.
     assert 'class="detail"' not in html
 

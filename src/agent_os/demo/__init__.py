@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta
 from typing import Any
 
 OWNER = "octo-dev"
@@ -181,3 +182,44 @@ class FakeGh:
                 }
             }
         )
+
+
+def agent_brief(now: datetime) -> dict[str, Any]:
+    """A brief as an agent would file it (synthetic)."""
+    return {
+        "title": "Drop the legacy sessions table in acme/api",
+        "bottom_line": "Approve dropping the unused sessions table before Friday's release, "
+        "or keep it one more cycle.",
+        "situation": "acme/api#60 moved sessions to Redis two releases ago. The table has had "
+        "no reads for 30 days. It holds 2.1 GB.",
+        "options": [
+            {
+                "key": "A",
+                "label": "Drop it in this release",
+                "consequences": "Frees 2.1 GB; cannot be undone without the nightly backup.",
+            },
+            {
+                "key": "B",
+                "label": "Rename it now, drop next release",
+                "consequences": "A hidden reader fails loudly but recoverably; one more cycle of "
+                "storage.",
+            },
+            {
+                "key": "C",
+                "label": "Keep it",
+                "consequences": "No risk, no cleanup; the question comes back.",
+            },
+        ],
+        "recommendation": "B",
+        "recommendation_why": "Renaming flushes out any reader we missed while staying "
+        "reversible; one more cycle of storage is cheap.",
+        "risk_level": "high",
+        "reversibility": "costly",
+        "risk_notes": "If a hidden reader exists it errors after the rename; renaming back "
+        "restores it in seconds.",
+        "deadline": (now + timedelta(hours=30)).isoformat(timespec="seconds"),
+        "default_option": "C",
+        "work_item": "acme/api#60",
+        "source": "claude-code:api-cleanup",
+        "dedupe_key": "acme/api#60:drop-sessions-table",
+    }

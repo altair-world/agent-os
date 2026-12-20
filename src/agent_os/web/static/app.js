@@ -30,6 +30,15 @@ document.addEventListener("keydown", (ev) => {
   }
 });
 
+// Enter in a decision form would submit its first button (Approve) whatever
+// option is selected; only explicit button clicks decide.
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && ev.target.closest && ev.target.closest("form.decide")
+      && ev.target.tagName !== "TEXTAREA" && ev.target.tagName !== "BUTTON") {
+    ev.preventDefault();
+  }
+});
+
 document.addEventListener("input", (ev) => {
   const form = ev.target.closest("form");
   if (form) form.classList.add("dirty");

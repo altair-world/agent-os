@@ -100,3 +100,30 @@ button.primary { background: var(--running); color: #fff; border-color: var(--ru
 .empty { color: var(--muted); background: var(--panel); border: 1px dashed var(--line);
   border-radius: 8px; padding: 16px; }
 .htmx-request { opacity: 0.7; transition: opacity 150ms; }
+
+/* Decision inbox */
+.chip-risk-low { color: var(--ok); background: var(--waiting-bg); }
+.chip-risk-medium { color: var(--needs); background: var(--needs-bg); }
+.chip-risk-high { color: var(--failed); background: var(--failed-bg); }
+.chip-done { color: var(--ok); background: var(--waiting-bg); }
+td.overdue { color: var(--failed); font-weight: 600; }
+.brief-body { max-width: 860px; }
+.brief-body h3 { margin-top: 12px; }
+.brief-body p { margin: 4px 0; }
+.bluf { font-size: 15px; }
+.pre { white-space: pre-wrap; }
+ol.options { padding-left: 0; list-style: none; margin: 0; }
+ol.options li { padding: 4px 0; }
+ol.options li.recommended strong { color: var(--running); }
+form.decide { margin-top: 12px; max-width: 860px; }
+form.decide fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+  display: flex; flex-wrap: wrap; gap: 6px 16px; background: var(--panel); }
+form.decide legend { font-weight: 600; padding: 0 4px; }
+form.decide label.note { flex-basis: 100%; display: flex; flex-direction: column; gap: 4px;
+  color: var(--muted); }
+form.decide textarea { font: inherit; padding: 6px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--bg); color: var(--ink); }
+.error { color: var(--failed); font-weight: 600; }
+.tag.brief-tag { color: var(--needs); border-color: var(--needs); }
+.count .sub { font-size: 12px; }
+.item-briefs { margin-top: 14px; }

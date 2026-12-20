@@ -2,7 +2,7 @@
 
 A local-first "personal agent OS" for a solo builder who runs many coding agents. One page shows the state of everything; enter a row, look, exit back to the overview.
 
-Today it watches GitHub: your open PRs, PRs that request your review, and the CI on both. Everything runs on your machine, and the data stays there.
+Today it watches GitHub: your open PRs, PRs that request your review, and the CI on both. Agents ask you for decisions through structured briefs in the same page, and every decision goes into an append-only log. Everything runs on your machine, and the data stays there.
 
 ## Setup
 
@@ -15,6 +15,7 @@ uv run agent-os init         # creates ~/.agent-os/{config.toml,agent-os.db}
 uv run agent-os collect      # first run records a baseline
 uv run agent-os serve        # http://127.0.0.1:8377/
 scripts/install-hooks.sh     # pre-commit guard against committing runtime data
+uv tool install --editable . # puts `agent-os` on PATH for agents in other repos
 ```
 
 To try it without touching your own data, seed a throwaway home with synthetic PRs and serve it:
@@ -30,6 +31,34 @@ uv run agent-os --home /tmp/agent-os-demo serve
 
 - `[github]`: `include_authored`, `include_review_requested`, and `repos` / `orgs` to narrow the watch set (empty = every repo the account can see).
 - `[dashboard]`: `port` and `refresh_seconds`. The host is always 127.0.0.1.
+
+## Decisions
+
+Agents ask for decisions with a **decision brief**, a fixed format modelled on a staff brief:
+
+1. **Bottom line** first: what needs deciding, in a sentence or two.
+2. **Situation:** the facts needed to decide.
+3. **Options** A, B, C …, each with its consequences.
+4. **Recommendation** and why.
+5. **Risk** (`low` / `medium` / `high`) and **reversibility** (`reversible` / `costly` / `irreversible`).
+6. **Deadline** and the **default** the agent takes if nobody answers.
+
+Briefs show up in the **Decision inbox** at the top of the dashboard, sorted by risk, then deadline. Expanding one shows the whole brief with **Approve** (take the recommendation), **Pick selected option**, or **Modify with note** (take an option, changed as the note says). Deciding collapses the row and refreshes the counts in place.
+
+Every filing, decision, default, withdrawal and outcome is appended to `decision_log` with its full context: the brief as filed, the options, the agent's recommendation, your choice and reason, and timestamps. SQLite triggers refuse `UPDATE` and `DELETE` on it. `agent-os log` exports it as JSON Lines for review.
+
+```sh
+agent-os brief file --json brief.json        # agents file briefs (or --json - for stdin)
+agent-os brief list | show <id> [--json]
+agent-os brief decide <id> --approve | --pick B | --modify B --note "..."
+agent-os brief outcome <id> --result good|mixed|bad --note "..."
+agent-os brief withdraw <id> --reason "..."
+agent-os brief import                        # open briefs for failing CI, review requests, conflicts
+agent-os brief expire                        # apply defaults past their deadline (every read does this too)
+agent-os brief schema                        # JSON Schema for the brief
+```
+
+Agents learn the format from the Claude Code skill [`skills/decision-brief/SKILL.md`](skills/decision-brief/SKILL.md). Copy or symlink it into `~/.claude/skills/` or a project's `.claude/skills/`. A brief with a `dedupe_key` is filed once, however often an agent retries. The importer uses the same keys as the collector's events, so a CI failure or review request opens one brief, whichever path reaches it first.
 
 ## Architecture
 
@@ -49,10 +78,13 @@ uv run agent-os --home /tmp/agent-os-demo serve
         ~/.agent-os/agent-os.db (SQLite, WAL)
         sources · work_items · events · collect_runs
                      │
+        decisions/: briefs · decision_log (append-only)
+          ▲ agents: agent-os brief file        ▲ importer: events -> briefs
+                     │
  ┌───────────────────▼──────────────────┐
- │ dashboard (web/, FastAPI + HTMX)     │  one page: counts, one row per item,
- │   127.0.0.1 only                     │  expand/collapse in place, live refresh
- └──────────────────────────────────────┘
+ │ dashboard (web/, FastAPI + HTMX)     │  one page: counts, decision inbox,
+ │   127.0.0.1 only                     │  one row per item, expand in place,
+ └──────────────────────────────────────┘  decide, live refresh
 ```
 
 Every work item has one status from a shared vocabulary: `failed`, `needs_you`, `running`, `waiting`. The top counts sum these. The adapter decides the mapping. For a PR: failing CI on your PR is `failed`; a review request, a merge conflict, requested changes or an approved green PR is `needs_you`; running checks is `running`; anything else is `waiting`.

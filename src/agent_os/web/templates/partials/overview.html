@@ -2,7 +2,7 @@
   {# The poller is a leaf element, so its hx-vals never reach row requests. #}
   <div id="poller" hidden
        hx-get="/fragments/overview"
-       hx-trigger="every {{ refresh_seconds }}s [AgentOS.idle()]"
+       hx-trigger="every {{ refresh_seconds }}s [AgentOS.idle()], agentos-refresh[AgentOS.idle()] from:body"
        hx-vals="js:{expanded: AgentOS.openIds()}"
        hx-target="#overview"
        hx-swap="outerHTML"></div>
@@ -10,7 +10,7 @@
     {% for key in ["needs_you", "failed", "running", "waiting"] %}
     <div class="count count-{{ key }}{% if key == 'waiting' %} minor{% endif %}">
       <span class="n">{{ counts[key] }}</span>
-      <span class="label">{{ STATUS_LABELS[key] }}</span>
+      <span class="label">{{ STATUS_LABELS[key] }}{% if key == "needs_you" and counts.decisions %} <span class="sub">({{ counts.decisions }} decision{{ "s" if counts.decisions != 1 }})</span>{% endif %}</span>
     </div>
     {% endfor %}
     <div class="sources">
@@ -22,6 +22,8 @@
       {% endfor %}
     </div>
   </section>
+
+  {% include "partials/inbox.html" %}
 
   <section class="items" aria-label="Work items">
     <h2>Work items <span class="muted">({{ items | length }})</span></h2>
