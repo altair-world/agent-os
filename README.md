@@ -85,7 +85,7 @@ Agents follow [`skills/whiteboard-first/SKILL.md`](skills/whiteboard-first/SKILL
 
 ## Architecture
 
-![agent-os architecture: source adapters read GitHub, the collector stores snapshots and deduplicated events in SQLite under ~/.agent-os; agents and the importer file decision briefs, decided into an append-only log; the local dashboard reads items and briefs and sends decisions back; boards/ writes JSON Canvas boards and cards into the Obsidian vault; privacy_guard keeps runtime data out of git.](docs/architecture.svg)
+![agent-os architecture: a collector watches GitHub and records changes in a local database; agents ask for decisions, you answer on a one-page dashboard, and every answer is logged; whiteboards for each PR and decision go to your Obsidian vault.](docs/architecture.svg)
 
 Every work item has one status from a shared vocabulary: `failed`, `needs_you`, `running`, `waiting`. The top counts sum these. The adapter decides the mapping. For a PR: failing CI on your PR is `failed`; a review request, a merge conflict, requested changes or an approved green PR is `needs_you`; running checks is `running`; anything else is `waiting`.
 
