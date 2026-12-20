@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# agent-os runtime data never belongs in git (the repo is public).
+.agent-os/
+agent-os-data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+logs/
+config.toml
+!config.example.toml
+.env
+.env.*
+
+# Screenshots and captures of real data
+evidence/

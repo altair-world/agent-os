@@ -1,0 +1,25 @@
+{% set d = it.details %}
+<div class="detail-grid">
+  <dl>
+    <dt>Branch</dt><dd><code>{{ d.head_ref }}</code> @ <code>{{ (d.head_sha or "")[:7] }}</code></dd>
+    <dt>Author</dt><dd>{{ it.row.author }}</dd>
+    <dt>Review</dt><dd>{{ (d.review_decision or "none") | replace("_", " ") | lower }}</dd>
+    <dt>Merge</dt><dd>{{ (d.merge_known or d.mergeable or "unknown") | lower }}{% if d.mergeable == "UNKNOWN" and d.merge_known %} <span class="muted">(GitHub recomputing)</span>{% endif %}</dd>
+  </dl>
+  <div>
+    <h3>Checks <span class="muted">({{ d.checks | length }}{% if d.checks_total and d.checks_total > (d.checks | length) %} of {{ d.checks_total }}{% endif %})</span></h3>
+    {% if d.checks %}
+    <ul class="checks">
+      {% for c in d.checks %}
+      <li class="check check-{{ c.bucket }}">
+        <span class="dot"></span>
+        {% if c.url | safe_url %}<a href="{{ c.url | safe_url }}" target="_blank" rel="noopener noreferrer">{{ c.name }}</a>{% else %}{{ c.name }}{% endif %}
+        <span class="muted">{{ c.state | lower }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="muted">No checks reported.</p>
+    {% endif %}
+  </div>
+</div>

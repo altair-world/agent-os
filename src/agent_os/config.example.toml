@@ -1,0 +1,21 @@
+# agent-os configuration. Copy to ~/.agent-os/config.toml (or run `agent-os init`).
+# Keep the real file out of git: it holds paths on your machine.
+
+[general]
+# IANA time zone for "today" and the nightly shadow run; empty = system local time.
+timezone = ""
+
+[dashboard]
+# The dashboard always binds to 127.0.0.1; only the port is configurable.
+port = 8377
+refresh_seconds = 15
+
+[github]
+enabled = true
+include_authored = true          # open PRs you authored
+include_review_requested = true  # open PRs requesting your review
+# Narrow the watch set. Empty lists = every repository the gh account can see.
+repos = []                       # e.g. ["owner/name"]
+orgs = []                        # e.g. ["my-org"]
+max_items = 200
+gh_command = "gh"
