@@ -23,7 +23,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from agent_os import store
+from agent_os import boards, store
 from agent_os.config import LOOPBACK_HOST, Config
 from agent_os.db import connect
 from agent_os.decisions import service as decisions
@@ -131,6 +131,12 @@ class Dashboard:
 
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
+        self.vault = boards.get_vault(cfg)
+
+    def board_link(self, rel: str) -> str | None:
+        if self.vault is None or not self.vault.exists(rel):
+            return None
+        return self.vault.obsidian_url(rel)
 
     @contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:
@@ -151,6 +157,7 @@ class Dashboard:
         }
         briefs = decisions.briefs_for_item(conn, row["id"])
         view["open_briefs"] = [b for b in briefs if b["status"] == "open"]
+        view["board_url"] = self.board_link(boards.work_board_rel(row))
         if open_:
             view["events"] = store.item_events(conn, row["id"])
             view["briefs"] = briefs
@@ -166,6 +173,7 @@ class Dashboard:
     ) -> dict[str, Any]:
         brief = brief_from_row(row)
         return {
+            "board_url": self.board_link(boards.decision_board_rel(row["id"])),
             "row": row,
             "brief": brief,
             "open": open_,
@@ -303,6 +311,7 @@ def create_app(cfg: Config) -> FastAPI:
                     return render("partials/brief_done.html", row=row, message=str(exc))
                 view = dash.brief_view(row, True, str(exc), selected=option, note=note)
                 return render("partials/brief.html", b=view)
+            boards.sync_brief_quietly(cfg, conn, brief_id)
             row = decisions.get(conn, brief_id)
             response = render("partials/brief_done.html", row=row, message=done_message(row))
             # Refresh counts and the rest of the page right away.

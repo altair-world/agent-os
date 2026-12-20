@@ -35,6 +35,7 @@
         <p>{{ brief.recommendation_why }}</p>
         <h3>Risk: {{ brief.risk_level }}, {{ brief.reversibility }}</h3>
         {% if brief.risk_notes %}<p>{{ brief.risk_notes }}</p>{% endif %}
+        {% if b.board_url %}<p><a href="{{ b.board_url }}">Open decision board in Obsidian</a></p>{% endif %}
         {% if brief.links %}
         <p>{% for u in brief.links %}{% if u | safe_url %}<a href="{{ u | safe_url }}" target="_blank" rel="noopener noreferrer">{{ u }}</a>{% else %}{{ u }}{% endif %} {% endfor %}</p>
         {% endif %}

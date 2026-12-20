@@ -5,7 +5,7 @@
       hx-target="#item-{{ row.id }}" hx-swap="outerHTML"
       tabindex="0" aria-expanded="{{ 'true' if it.open else 'false' }}">
     <td><span class="chip chip-{{ row.status }}">{{ STATUS_LABELS[row.status] }}</span></td>
-    <td class="ext">{{ row.external_id }}</td>
+    <td class="ext">{{ row.external_id }}{% if it.board_url %} <a class="board" href="{{ it.board_url }}" title="Open whiteboard in Obsidian">board</a>{% endif %}</td>
     <td class="title">{{ row.title }}{% if it.details.is_draft %} <span class="tag">draft</span>{% endif %}{% if it.open_briefs %} <span class="tag brief-tag">decision pending</span>{% endif %}</td>
     <td>{% for r in it.roles %}<span class="tag">{{ r }}</span>{% endfor %}</td>
     <td><span class="ci ci-{{ row.ci_state or 'none' }}">{{ row.ci_state or "none" }}</span></td>
@@ -37,6 +37,7 @@
       </div>
       <div class="actions">
         {% if row.url | safe_url %}<a href="{{ row.url | safe_url }}" target="_blank" rel="noopener noreferrer">Open on {{ row.source_id }}</a>{% endif %}
+        {% if it.board_url %}<a href="{{ it.board_url }}">Open whiteboard in Obsidian</a>{% endif %}
         <button class="close"
                 hx-get="/items/{{ row.id }}?open=0" hx-target="#item-{{ row.id }}" hx-swap="outerHTML">Close (Esc)</button>
       </div>

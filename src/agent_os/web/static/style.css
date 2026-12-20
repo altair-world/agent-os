@@ -127,3 +127,5 @@ form.decide textarea { font: inherit; padding: 6px; border: 1px solid var(--line
 .tag.brief-tag { color: var(--needs); border-color: var(--needs); }
 .count .sub { font-size: 12px; }
 .item-briefs { margin-top: 14px; }
+a.board { font-family: -apple-system, sans-serif; font-size: 11px; margin-left: 4px;
+  border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; text-decoration: none; }
