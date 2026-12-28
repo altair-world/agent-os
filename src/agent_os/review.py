@@ -36,7 +36,6 @@ from agent_os import decisions, orca, wake
 from agent_os.boards import generate
 from agent_os.boards.vault import Vault
 from agent_os.config import Config
-from agent_os.db import utcnow
 from agent_os.decisions import Decision
 
 log = logging.getLogger("agent_os.review")
@@ -136,7 +135,12 @@ def due_days(conn: sqlite3.Connection, latest: date) -> list[date]:
 
 
 def read_days(
-    conn: sqlite3.Connection, run: orca.Runner, days: list[date], tz: str, scheduled: bool
+    conn: sqlite3.Connection,
+    run: orca.Runner,
+    days: list[date],
+    tz: str,
+    scheduled: bool,
+    now: datetime,
 ) -> None:
     """Freeze the decisions of these days, with the owner's answers, for predicting."""
 
@@ -158,7 +162,7 @@ def read_days(
                 """INSERT INTO shadow_days (day, scheduled, read_at) VALUES (?, ?, ?)
                    ON CONFLICT (day) DO UPDATE SET read_at = excluded.read_at,
                      scheduled = max(scheduled, excluded.scheduled), reported = 0""",
-                (day.isoformat(), scheduled, utcnow()),
+                (day.isoformat(), scheduled, iso(now)),
             )
 
 
@@ -217,18 +221,17 @@ def compare(d: Decision, prediction: dict[str, Any]) -> str:
 
 
 def predict_waiting(
-    conn: sqlite3.Connection, predict: Predictor, rules: str, day: date | None, latest: date
+    conn: sqlite3.Connection, predict: Predictor, rules: str, day: date | None, now: datetime
 ) -> list[str]:
     """Predict every decision that has no prediction yet. Returns the errors."""
-    if day:
-        where, args = "day = ?", (day.isoformat(),)
-    else:
-        where = "bad_replies < ? AND day >= ?"
-        args = (MAX_BAD_REPLIES, (latest - timedelta(days=RETRY_DAYS)).isoformat())
+    give_up = (now - timedelta(days=RETRY_DAYS)).isoformat(timespec="seconds")
     rows = conn.execute(
-        f"""SELECT * FROM shadow_predictions WHERE status IN ('pending', 'failed') AND {where}
-            ORDER BY status = 'failed', tried_at, day, key""",
-        args,
+        """SELECT p.* FROM shadow_predictions p JOIN shadow_days s ON s.day = p.day
+           WHERE CASE WHEN ? THEN p.day = ? AND p.status IN ('pending', 'failed')
+                 ELSE p.status = 'pending' OR
+                      (p.status = 'failed' AND p.bad_replies < ? AND s.read_at >= ?) END
+           ORDER BY p.status = 'failed', p.tried_at, p.day, p.key""",
+        (day is not None, day and day.isoformat(), MAX_BAD_REPLIES, give_up),
     ).fetchall()
     errors = []
     for n, row in enumerate(rows):
@@ -424,18 +427,19 @@ def run(
     send: wake.Sender = wake.post,
 ) -> tuple[bool, str]:
     """Do whatever is due, or one given day again. Returns success and a line for the history."""
-    latest = last_closed(now or datetime.now(UTC), cfg.timezone)
+    now = now or datetime.now(UTC)
+    latest = last_closed(now, cfg.timezone)
     if day and day > latest:
         return False, f"review: error: {day} is not over; a day closes at 23:00"
     errors: list[str] = []
     days = [day] if day else due_days(conn, latest)
     if days:
         try:
-            read_days(conn, read, days, cfg.timezone, scheduled=day is None)
+            read_days(conn, read, days, cfg.timezone, scheduled=day is None, now=now)
         except orca.OrcaError as exc:  # the days stay due; earlier ones can still be finished
             errors.append(str(exc))
             days = []
-    errors += predict_waiting(conn, predict, vault.read_text(RULES) or "", day, latest)
+    errors += predict_waiting(conn, predict, vault.read_text(RULES) or "", day, now)
     reports = write_reports(conn, vault, day)
     with wake.exclusive(cfg.home):
         woken, failed = raise_mismatches(conn, cfg, send)

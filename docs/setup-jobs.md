@@ -78,6 +78,8 @@ A check that is running when the Mac goes to sleep pauses with it. Its time limi
 
 The shadow review makes up for missed nights. Its job is scheduled every hour: the 23:00 run reviews the day, and the others exit at once unless a day is still due or something failed. If the Mac slept from Friday to Monday, the first run on Monday reviews the days in between, each with its own report. A rule you add before that run also counts for those earlier days.
 
+Start Dagu with `brew services`, not in a terminal: its scheduler can stop itself after a long pause, and only the service starts it again.
+
 To have the review done at night, keep the Mac awake and on power around 23:00. agent-os does not change power settings.
 
 ## When a wake does not arrive

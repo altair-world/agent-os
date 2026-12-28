@@ -151,6 +151,31 @@ def test_days_the_mac_slept_through_are_made_up_once(h):
     assert h.reads == reads and len(h.sent) == 1  # nothing due: Orca is not even read
 
 
+def test_two_weeks_away_are_made_up_and_a_failure_then_is_retried_for_a_week(h):
+    def down(system, prompt):
+        raise review.CallFailed("offline")
+
+    h.run(now="2026-12-17T23:00")
+    h.predict = down
+    assert not h.run(now="2027-01-02T09:00")[0] and len(h.prompts) == 1
+    h.predict = h.agree
+    assert h.run(now="2027-01-02T10:00")[0] and len(h.prompts) == 4
+    assert "failed" not in h.statuses().values() and len(h.sent) == 1
+
+
+def test_failed_calls_are_given_up_after_a_week(h):
+    def down(system, prompt):
+        raise review.CallFailed("offline")
+
+    h.predict = down
+    for hour in range(3):  # one new decision per run, then only retries
+        h.run(now=f"2026-12-20T0{hour}:00")
+    assert not h.run(now="2026-12-26T09:00")[0]
+    calls = len(h.prompts)
+    h.run(now="2026-12-28T09:00")
+    assert len(h.prompts) == calls
+
+
 def test_asking_for_an_old_day_does_not_start_a_backfill(h):
     h.run(now="2026-12-21T23:00")
     h.run(now="2026-12-21T23:10", day=date(2026, 12, 1))
