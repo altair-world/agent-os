@@ -1,0 +1,22 @@
+# agent-os GitHub watcher. scripts/install-dagu.sh copies this into Dagu's DAGs
+# directory and fills in the __PLACEHOLDERS__ (paths on this machine stay out of git).
+description: >-
+  agent-os: compare open PRs and their CI with the last check. No change: no AI call.
+  A new CI failure, review request, conflict or change request wakes an Orca bot once.
+tags: [agent-os]
+schedule: "*/10 * * * *"
+overlap_policy: skip
+catchup_window: ""
+hist_retention_days: 30
+timeout_sec: 300
+env:
+  - AGENT_OS_REPO: "__AGENT_OS_REPO__"
+  - AGENT_OS_HOME: "__AGENT_OS_HOME__"
+  - PATH: "__PATH__"
+steps:
+  # Keep the checkout current with merged PRs; a dirty or diverged checkout is left alone.
+  - id: update
+    run: git -C "$AGENT_OS_REPO" pull -q --ff-only || true
+  - id: watch
+    run: uv run --quiet --project "$AGENT_OS_REPO" agent-os watch github
+    depends: [update]

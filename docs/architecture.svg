@@ -55,8 +55,8 @@
     <text class="h" x="750" y="42">You</text>
     <text class="m" x="750" y="59">one place to look</text>
 
-    <text class="h" x="150" y="157">Collector</text>
-    <text class="m" x="150" y="176">spots what changed</text>
+    <text class="h" x="150" y="157">GitHub check</text>
+    <text class="m" x="150" y="176">Dagu job, every 10 minutes</text>
     <text class="h" x="450" y="157">Decision export</text>
     <text class="m" x="450" y="176">read-only</text>
     <text class="h" x="750" y="157">Orca</text>
@@ -83,6 +83,7 @@
   <!-- flows -->
   <path class="flow" d="M150,70 V128" marker-end="url(#ar)"/>
   <path class="flow" d="M450,70 V100 H700 V128" marker-end="url(#ar)"/>
+  <path class="flow" d="M262,172 H300 V222 H750 V194" marker-end="url(#ar)"/>
   <path class="flow" d="M790,70 V128" marker-start="url(#ar)" marker-end="url(#ar)"/>
   <path class="flow" d="M638,161 H562" marker-end="url(#ar)"/>
   <path class="flow" d="M150,192 V248" marker-end="url(#ar)"/>
@@ -96,7 +97,8 @@
     <text class="m s" x="800" y="104">answer</text>
     <text class="m s" x="600" y="153" text-anchor="middle">answers</text>
     <text class="m s" x="160" y="225">records</text>
-    <text class="m s" x="460" y="225">records</text>
+    <text class="m s" x="460" y="241">records</text>
+    <text class="m s" x="600" y="215" text-anchor="middle">wakes a bot when a change needs you</text>
     <text class="m s" x="460" y="365">draws</text>
   </g>
 </svg>

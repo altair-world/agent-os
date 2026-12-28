@@ -246,6 +246,17 @@ def build_work_board(
     return c
 
 
+def build_task_board(board: str, title: str) -> Canvas:
+    """The agent lanes alone, in the same columns as on a PR's board."""
+    c = Canvas()
+    first = WORK_LANES.index("Plan")
+    width = len(AGENT_LANES) * (LANE_W + LANE_GAP) - LANE_GAP
+    c.text(gen_id(f"{board}:summary"), lane_x(first), 0, width, 220, f"# {title}")
+    for i in range(first, first + len(AGENT_LANES)):
+        Lane(c, board, WORK_LANES[i], i, PURPLE).close()
+    return c
+
+
 def answer_text(d: Decision) -> str:
     if d.status == "answered":
         return f"Owner: {d.answer}"

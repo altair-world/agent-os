@@ -9,6 +9,7 @@ import sys
 import tempfile
 from dataclasses import asdict
 from datetime import UTC, datetime
+from getpass import getpass
 from importlib import resources
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -18,6 +19,7 @@ from agent_os.config import Config, ConfigError, load_config
 from agent_os.db import open_db
 from agent_os.logs import setup_logging
 from agent_os.sources import build_adapters
+from agent_os.wake import HOOKS
 
 log = logging.getLogger("agent_os.cli")
 
@@ -115,13 +117,62 @@ def cmd_decisions(cfg: Config, args: argparse.Namespace) -> int:
                 conn, orca.cli_runner(cfg.orca_command), since=since, bots=args.bot or []
             )
         except orca.OrcaError as exc:
-            log.error("decision export failed: %s", exc)
+            log.info("decision export failed: %s", exc)
             print(f"error: {exc}", file=sys.stderr)
             return 1
     for d in found:
         print(json.dumps(asdict(d), sort_keys=True, ensure_ascii=False))
     answered = sum(d.status == "answered" for d in found)
     print(f"exported {len(found)} decisions, {answered} answered", file=sys.stderr)
+    return 0
+
+
+def cmd_watch(cfg: Config, args: argparse.Namespace) -> int:
+    """One check of a source (a Dagu job runs this)."""
+    from agent_os import wake
+    from agent_os.watch import check
+
+    adapter = next((a for a in build_adapters(cfg) if a.id == args.source), None)
+    if adapter is None:
+        print(f"error: source {args.source!r} is not enabled in config.toml", file=sys.stderr)
+        return 2
+    with wake.exclusive(cfg.home), open_db(cfg.db_path) as conn:
+        ok, line = check(conn, cfg, adapter)
+    print(line, file=sys.stdout if ok else sys.stderr)
+    return 0 if ok else 1
+
+
+def cmd_wake(cfg: Config, args: argparse.Namespace) -> int:
+    """Webhook addresses and the record of calls to them."""
+    from agent_os import wake
+
+    if args.wake_command in ("set", "unset"):
+        url = None
+        if args.wake_command == "set":
+            tty = sys.stdin.isatty()
+            url = (getpass("Webhook URL (hidden): ") if tty else sys.stdin.read()).strip()
+        try:
+            wake.set_url(cfg.home, args.hook, url)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print(f"webhook {args.hook}: {'removed' if url is None else 'saved'}")
+        return 0
+    with wake.exclusive(cfg.home), open_db(cfg.db_path) as conn:
+        if args.wake_command == "retry":
+            hook = wake.retry(conn, args.id)
+            if hook is None:
+                print(f"error: no undelivered wake {args.id!r}", file=sys.stderr)
+                return 1
+            _, errors = wake.deliver(conn, cfg.home, hook)
+            print("; ".join(errors) or "delivered")
+            return 1 if errors else 0
+        for r in conn.execute("SELECT * FROM outbox ORDER BY created_at DESC, id LIMIT 50"):
+            changes = len(json.loads(r["body_json"])["changes"])
+            print(
+                f"{r['id'][:8]}  {r['hook']:<7} {r['status']:<11} {r['created_at']}  "
+                f"{changes} change(s), {r['attempts']} attempt(s)  {r['error'] or ''}".rstrip()
+            )
     return 0
 
 
@@ -158,6 +209,11 @@ def cmd_board(cfg: Config, args: argparse.Namespace) -> int:
                     item_ids.append(row["id"])
                 written = boards.sync_all(conn, vault, item_ids)
                 print(f"synced {len(written)} boards into {vault.base}")
+            elif args.board_command == "open" and args.task:
+                rel, created = boards.open_task_board(vault, args.ref)
+                print(f"{'created' if created else 'exists'} {vault.path(rel)}")
+                print(f"add notes with: agent-os board note {rel} --lane plan --text ...")
+                print(vault.obsidian_url(rel))
             elif args.board_command == "open":
                 item = boards.resolve_item(conn, args.ref)
                 if item is None:
@@ -246,12 +302,26 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--since", help="only Items active since this ISO 8601 time (local by default)")
     d.add_argument("--bot", action="append", help="only this bot's Items (repeatable)")
 
+    p = sub.add_parser("watch", help="one check: record changes, wake a bot if one needs you")
+    p.add_argument("source", choices=["github"])
+
+    p = sub.add_parser("wake", help="Orca webhook addresses and the calls made to them")
+    wsub = p.add_subparsers(dest="wake_command", required=True)
+    w = wsub.add_parser("set", help="save a webhook URL, read from stdin or a hidden prompt")
+    w.add_argument("hook", choices=HOOKS)
+    w = wsub.add_parser("unset", help="remove a webhook URL")
+    w.add_argument("hook", choices=HOOKS)
+    wsub.add_parser("list", help="the last 50 calls and how they went")
+    w = wsub.add_parser("retry", help="send an undelivered call again")
+    w.add_argument("id")
+
     board = sub.add_parser("board", help="whiteboards (JSON Canvas) in the Obsidian vault")
     bdsub = board.add_subparsers(dest="board_command", required=True)
     b = bdsub.add_parser("sync", help="regenerate boards (all open items and decisions by default)")
     b.add_argument("--item", action="append", help="work item id or owner/repo#123")
-    b = bdsub.add_parser("open", help="create or refresh a work item's board; print its path")
-    b.add_argument("ref", help="work item id or owner/repo#123")
+    b = bdsub.add_parser("open", help="create or refresh a board; print its path")
+    b.add_argument("ref", help="work item id or owner/repo#123, or a title with --task")
+    b.add_argument("--task", action="store_true", help="a board for work that has no PR yet")
     b = bdsub.add_parser("note", help="append a plan/reasoning/progress note to a board")
     b.add_argument("ref", help="work item id, owner/repo#123, or a boards/*.canvas path")
     b.add_argument("--lane", required=True, choices=["plan", "reasoning", "progress"])
@@ -277,6 +347,8 @@ COMMANDS = {
     "init": cmd_init,
     "collect": cmd_collect,
     "decisions": cmd_decisions,
+    "watch": cmd_watch,
+    "wake": cmd_wake,
     "board": cmd_board,
     "card": cmd_card,
     "demo": cmd_demo,

@@ -30,6 +30,7 @@ FORBIDDEN_NAMES = [
     "*.sqlite3",
     "*.log",
     "config.toml",
+    "webhooks.json",
     ".env",
     ".env.*",
 ]

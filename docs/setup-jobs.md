@@ -1,0 +1,66 @@
+# Set up the scheduled jobs
+
+Nothing here runs by itself after a checkout or a merge. Each step is yours to run, and each has a removal command.
+
+[Dagu](https://dagu.sh) runs the scripts and keeps their history. When a script finds something, it calls the webhook of an Orca automation, and that wakes one bot. The bot then asks you on an Orca Item.
+
+## 1. Skills
+
+The bot and your agents need the skills. Link them where your agents look:
+
+```sh
+for dir in ~/.claude/skills ~/.agents/skills; do
+  mkdir -p "$dir"
+  for skill in whiteboard-first orca-decisions async-liaison; do ln -sfn "$PWD/skills/$skill" "$dir/$skill"; done
+done
+```
+
+Remove: `rm ~/.claude/skills/<skill> ~/.agents/skills/<skill>`.
+
+## 2. The Orca automation
+
+Pick the bot that should ask you about pull requests (`orca bot list`), and create its automation from this checkout:
+
+```sh
+orca automations create --name "agent-os: GitHub changes" --bot "<bot>" --runs-in new \
+  --on 'webhook.call where="body.source = agent-os" where="body.hook = github"' \
+  --prompt "$(cat automations/github-changes.md)"
+```
+
+Then copy the address with **Copy URL** on the automation's card in Orca, and save it. The URL contains its own key, so it goes from the clipboard straight into `~/.agent-os/webhooks.json` (mode 600), not onto the command line:
+
+```sh
+pbpaste | agent-os wake set github
+```
+
+Remove: `agent-os wake unset github`, then `orca automations list` and `orca automations remove <id>`.
+
+## 3. Dagu
+
+```sh
+brew install dagu
+AGENT_OS_REPO=~/path/to/a/lasting/clone scripts/install-dagu.sh   # copies the jobs, starts nothing
+dagu start agent-os-github-watch                                  # one run by hand
+brew services start dagu                                          # schedules on, now and at every login
+```
+
+`AGENT_OS_REPO` should be a clone you keep, not a temporary worktree. Each run pulls it first, so merged changes take effect. The installed files hold paths on your machine and stay in Dagu's folder. History is at http://127.0.0.1:8080/ (Dagu asks you to create an admin account on the first visit).
+
+Stop the schedules: `brew services stop dagu`. Remove the jobs: `scripts/install-dagu.sh --uninstall`.
+
+## When a wake does not arrive
+
+The Dagu run fails with the reason, and the call stays in the local record:
+
+```sh
+agent-os wake list            # the last 50 calls and how they went
+agent-os wake retry <id>      # send one again
+```
+
+| Status | Meaning | Next check |
+| --- | --- | --- |
+| `delivered` | Orca accepted the call | nothing |
+| `failed` | not accepted: offline, webhook removed, server error | sends the same call again |
+| `unconfirmed` | sent, but no answer came back, so the bot may be awake | leaves it; retry it yourself if no run shows up in `orca automations runs` |
+
+The call holds only the kind of change, the PR reference and its link. It has no titles, check names or logs, because it passes through Orca's webhook service.

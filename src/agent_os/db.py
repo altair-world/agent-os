@@ -139,6 +139,30 @@ MIGRATIONS: list[tuple[int, str]] = [
         CREATE INDEX decisions_answered ON decisions(answered_at);
         """,
     ),
+    (
+        5,
+        """
+        -- Calls to Orca automation webhooks, and the changes each one reported.
+        CREATE TABLE outbox (
+            id         TEXT PRIMARY KEY,
+            hook       TEXT NOT NULL,
+            body_json  TEXT NOT NULL,
+            status     TEXT NOT NULL CHECK (status IN
+                       ('queued', 'sending', 'delivered', 'failed', 'unconfirmed')),
+            attempts   INTEGER NOT NULL DEFAULT 0,
+            error      TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE outbox_keys (
+            key       TEXT PRIMARY KEY,
+            outbox_id TEXT REFERENCES outbox(id)  -- NULL: handled without a call
+        );
+        -- Events from before the watcher existed are old news.
+        INSERT INTO outbox_keys (key)
+            SELECT dedupe_key FROM events WHERE dedupe_key IS NOT NULL;
+        """,
+    ),
 ]
 
 

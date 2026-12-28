@@ -303,6 +303,17 @@ def test_new_board_uses_template_only_after_owner_adopts_it(seeded, vault):
     assert validate(vault.read_canvas(rel)) == []
 
 
+def test_task_board_before_there_is_a_pr(vault):
+    rel, created = boards.open_task_board(vault, "Retry webhook deliveries")
+    assert created and rel == "boards/work-task-retry-webhook-deliveries.canvas"
+    note = generate.add_note(vault, rel, "plan", "Read the sender")
+    assert boards.open_task_board(vault, "Retry webhook deliveries") == (rel, False)
+    data = vault.read_canvas(rel)
+    assert validate(data) == [] and note in {n["id"] for n in data["nodes"]}
+    lanes = [n["label"] for n in data["nodes"] if n["type"] == "group"]
+    assert lanes == ["Plan", "Reasoning", "Progress"]
+
+
 def test_distill_with_too_few_boards_writes_nothing(seeded, vault):
     generate.sync_item(seeded, vault, item(seeded, "acme/api#57"))
     assert distill(vault, min_support=3)["files"] == []

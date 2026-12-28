@@ -2,7 +2,7 @@
 
 Local jobs and records for a solo builder who runs many coding agents in [Orca](https://www.onorca.dev/). Orca is the one overview and the one inbox: agents ask for decisions on Orca Items, and you answer there. agent-os does what Orca does not:
 
-- records what changed on your GitHub PRs and their CI;
+- checks your GitHub PRs and their CI with a script, and wakes an Orca bot once when something needs you;
 - exports your decisions from Orca Items into a local record;
 - draws a whiteboard per PR and per decision, and knowledge cards, in your Obsidian vault.
 
@@ -20,6 +20,8 @@ uv run agent-os collect      # first run records a baseline
 scripts/install-hooks.sh     # pre-commit guard against committing runtime data
 uv tool install --editable . # puts `agent-os` on PATH for agents in other repos
 ```
+
+Then turn on the scheduled jobs, if you want them: [`docs/setup-jobs.md`](docs/setup-jobs.md).
 
 To try it without touching your own data, run the demo. It uses synthetic PRs and Items in a temporary folder:
 
@@ -49,6 +51,27 @@ Each question becomes one record in the `decisions` table: the question and its 
 
 The export needs the Orca app running. It covers the bots on this computer, not bots on a paired one.
 
+## Watching GitHub
+
+`agent-os watch github` is one check: it compares your open PRs and their CI with the last check, and exits. [Dagu](https://dagu.sh) runs it every 10 minutes and keeps the history, failures included.
+
+- **Nothing changed:** the check ends there. It makes no AI call and wakes nobody.
+- **Something needs you:** CI failing on your PR, a review request, a merge conflict, or requested changes. The check calls the webhook of an Orca automation, which wakes one bot once, however many changes the check found. The bot looks at the PR and asks you on an Item.
+- **The same change again:** nothing is sent. Every change has a key, such as the PR, the kind and the commit, and a key is sent once.
+- **The webhook did not take it:** the failure is recorded, the Dagu run fails, and the next check sends the same call again. If the call went out but no answer came back, it is kept as `unconfirmed` and not repeated, because the bot may already be awake.
+
+Other changes, such as new commits or CI passing again, are recorded and drawn on the PR's board without waking anybody.
+
+Setup, removal and troubleshooting: [`docs/setup-jobs.md`](docs/setup-jobs.md).
+
+## Skills
+
+| Skill | For |
+| --- | --- |
+| [`whiteboard-first`](skills/whiteboard-first/SKILL.md) | open a board and write the plan before starting work |
+| [`orca-decisions`](skills/orca-decisions/SKILL.md) | how agents report and ask you to decide, through Orca Items |
+| [`async-liaison`](skills/async-liaison/SKILL.md) | questions to other people: one Item per question, one existing Slack bot per workspace, and your approval of every message |
+
 ## Whiteboards and cards
 
 Each PR and each decision gets a whiteboard: a [JSON Canvas 1.0](https://jsoncanvas.org/spec/1.0/) file in your Obsidian vault, under `<vault>/agent-os/boards/`. agent-os writes only inside `<vault>/agent-os/`. Every path is checked, and anything that resolves outside, including through `..` or a symlink, is refused.
@@ -61,6 +84,7 @@ Regenerating a board replaces only the nodes agent-os generated (their ids start
 
 ```sh
 agent-os board open owner/repo#123                       # create/refresh; prints the path and an obsidian:// link
+agent-os board open --task "Retry webhook deliveries"    # work that has no PR yet
 agent-os board note owner/repo#123 --lane plan --text "Reproduce the failure"
 agent-os card --title "..." --body "..." --board owner/repo#123
 agent-os board sync                                      # regenerate all boards
@@ -74,7 +98,7 @@ Agents follow [`skills/whiteboard-first/SKILL.md`](skills/whiteboard-first/SKILL
 
 ## Architecture
 
-![agent-os architecture: agents ask for decisions on Orca Items and you answer there; agent-os reads the answers and your GitHub PRs into a local database, and draws whiteboards and cards into your Obsidian vault.](docs/architecture.svg)
+![agent-os architecture: agents ask for decisions on Orca Items and you answer there; agent-os checks your GitHub PRs on a schedule and wakes an Orca bot when one needs you, reads your answers into a local database, and draws whiteboards and cards into your Obsidian vault.](docs/architecture.svg)
 
 Every work item has one status from a shared vocabulary: `failed`, `needs_you`, `running`, `waiting`. The adapter decides the mapping. For a PR: failing CI on your PR is `failed`; a review request, a merge conflict, requested changes or an approved green PR is `needs_you`; running checks is `running`; anything else is `waiting`.
 
@@ -92,7 +116,11 @@ Every work item has one status from a shared vocabulary: `failed`, `needs_you`, 
 
 The repository is public; your data is not. The database, logs, config and anything collected from GitHub or Orca live in `~/.agent-os/` (mode 700), outside git. The repo ships only `*.example` config and synthetic data with made-up names (`acme/widgets`, `octo-dev`).
 
-`.gitignore` excludes runtime files. `python -m agent_os.privacy_guard` refuses commits that stage a database, data directory, log, real config, canvas or JSONL log, or a file with a home-directory path or token. It runs from `scripts/install-hooks.sh`, `.pre-commit-config.yaml`, the test suite and CI.
+`.gitignore` excludes runtime files.
+
+Webhook URLs carry a key, so they are kept in `~/.agent-os/webhooks.json` (mode 600) and never printed. A webhook call holds the PR reference, its link and the kind of change, but no titles or check names.
+
+`python -m agent_os.privacy_guard` refuses commits that stage a database, data directory, log, real config, webhook file, canvas or JSONL log, or a file with a home-directory path or token. It runs from `scripts/install-hooks.sh`, `.pre-commit-config.yaml`, the test suite and CI.
 
 ## Development
 

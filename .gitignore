@@ -20,6 +20,7 @@ agent-os-data/
 *.log
 logs/
 config.toml
+webhooks.json
 !config.example.toml
 .env
 .env.*

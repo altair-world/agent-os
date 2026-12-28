@@ -17,6 +17,7 @@ REPO = Path(__file__).resolve().parents[1]
         "data/agent-os.sqlite3",
         ".agent-os/config.toml",
         "config.toml",
+        "webhooks.json",
         "logs/watch.log",
         "boards/work-acme.canvas",
         "decisions.jsonl",
