@@ -118,16 +118,20 @@ def _one_pr_source(mergeables):
     return Src(GitHubConfig(), runner=runner)
 
 
-def test_unknown_then_conflict_is_not_a_new_judgment(conn):
-    src_ = _one_pr_source(["UNKNOWN", "CONFLICTING", "UNKNOWN", "CONFLICTING"])
+def test_conflict_from_before_the_baseline_is_not_an_event(conn):
+    src_ = _one_pr_source(
+        ["UNKNOWN", "CONFLICTING", "UNKNOWN", "CONFLICTING", "MERGEABLE", "CONFLICTING"]
+    )
     collect_source(conn, src_)  # baseline, mergeability not computed yet
-    s = collect_source(conn, src_)
-    assert [(e.kind, e.needs_judgment) for e in s.events] == [("conflict", False)]
+    assert collect_source(conn, src_).events == []
     s = collect_source(conn, src_)  # GitHub recomputing: no change, still a conflict
     assert s.events == [] and s.items_changed == 0
     row = conn.execute("SELECT status, status_reason FROM work_items").fetchone()
     assert tuple(row) == ("needs_you", "merge conflict")
     assert collect_source(conn, src_).events == []
+    assert collect_source(conn, src_).events == []  # resolved
+    s = collect_source(conn, src_)  # a new conflict on the same commit does count
+    assert [(e.kind, e.needs_judgment) for e in s.events] == [("conflict", True)]
 
 
 def test_clean_then_conflict_needs_judgment(conn):

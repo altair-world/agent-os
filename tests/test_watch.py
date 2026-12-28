@@ -13,7 +13,7 @@ from agent_os import cli, wake
 from agent_os.collect import collect_source
 from agent_os.config import GitHubConfig
 from agent_os.demo import FakeGh
-from agent_os.sources.github import GitHubSource
+from agent_os.sources.github import GitHubSource, gh_runner
 from agent_os.watch import check
 
 REPO = Path(__file__).resolve().parents[1]
@@ -178,6 +178,42 @@ def test_source_failure_fails_the_check(conn, cfg, hook):
 
     ok, line = check(conn, cfg, GitHubSource(GitHubConfig(), runner=broken))
     assert not ok and "not signed in" in line and hook.calls == []
+
+
+def test_gh_that_never_returns_fails_the_check_and_changes_nothing(conn, cfg, hook, tmp_path):
+    fake = tmp_path / "gh"
+    fake.write_text("#!/bin/sh\nexec sleep 60\n")
+    fake.chmod(0o755)
+    check(conn, cfg, gh("base"))
+
+    def state():
+        items = conn.execute("SELECT * FROM work_items ORDER BY id").fetchall()
+        return [tuple(r) for r in items], conn.execute("SELECT count(*) FROM events").fetchone()[0]
+
+    before = state()
+    stuck = GitHubSource(GitHubConfig(), runner=gh_runner(str(fake), timeout=1))
+    ok, line = check(conn, cfg, stuck)
+    assert not ok and "timed out after 1s" in line
+    assert state() == before and hook.calls == []
+    ok, _ = check(conn, cfg, gh("changed"))  # the next check still sees the change
+    assert ok and len(hook.calls) == 1
+
+
+def test_failure_on_the_second_page_changes_nothing(conn, cfg, hook):
+    """The authored PRs arrive, then the review-request search fails."""
+    from agent_os.sources.base import SourceError
+
+    check(conn, cfg, gh("base"))
+    changed = FakeGh("changed")
+
+    def half(args):
+        if any("review-requested" in a for a in args):
+            raise SourceError("connection reset by peer")
+        return changed(args)
+
+    ok, _ = check(conn, cfg, GitHubSource(GitHubConfig(), runner=half))
+    assert not ok and hook.calls == []
+    assert conn.execute("SELECT count(*) FROM events WHERE needs_judgment").fetchone()[0] == 0
 
 
 def test_wake_set_keeps_the_url_private(tmp_path, monkeypatch, capsys):

@@ -48,6 +48,12 @@ brew services start dagu                                          # schedules on
 
 Stop the schedules: `brew services stop dagu`. Remove the jobs: `scripts/install-dagu.sh --uninstall`.
 
+## When the Mac sleeps
+
+No job runs while the Mac is asleep, and Dagu does not make up for missed checks. The first check after it wakes compares with the last one that worked, so changes are found late but not lost. If something changed and changed back in between, you will not hear about it.
+
+A check that is running when the Mac goes to sleep pauses with it. Its time limits (60 seconds per `gh` call, 5 minutes per job) pause too, so its run can look hours long in Dagu. A failed or timed-out read changes nothing in the local record.
+
 ## When a wake does not arrive
 
 The Dagu run fails with the reason, and the call stays in the local record:

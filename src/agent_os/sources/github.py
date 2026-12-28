@@ -476,18 +476,19 @@ class GitHubSource:
 
         known_before = od.get("merge_known")
         if d.get("merge_known") == "CONFLICTING" and known_before != "CONFLICTING":
-            # A conflict is new against a known clean state, on a new PR, or on a PR
-            # first seen after the baseline. Only a PR whose merge state was unknown
-            # at baseline gets its first resolution treated as old news.
-            fresh = old is None or known_before is not None or not old.baseline
-            events.append(
-                EventDraft(
-                    "conflict",
-                    f"Merge conflict on {ext}",
-                    needs_judgment=is_author and fresh,
-                    dedupe_key=key("conflict"),
+            # GitHub works out merge states late. A PR whose state was still unknown at
+            # the baseline may have had the conflict all along, so its first known state
+            # completes the baseline and is not a change.
+            late_baseline = old is not None and known_before is None and old.baseline
+            if not late_baseline:
+                events.append(
+                    EventDraft(
+                        "conflict",
+                        f"Merge conflict on {ext}",
+                        needs_judgment=is_author,
+                        dedupe_key=key("conflict"),
+                    )
                 )
-            )
 
         review = d.get("review_decision")
         if old is not None and review != od.get("review_decision") and review:
