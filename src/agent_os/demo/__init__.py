@@ -7,6 +7,8 @@ import re
 from datetime import datetime
 from typing import Any
 
+from agent_os.orca import OrcaError
+
 OWNER = "octo-dev"
 
 
@@ -327,8 +329,11 @@ def fake_orca(args: list[str]) -> dict[str, Any]:
         return args[args.index(name) + 1] if name in args else ""
 
     if args[:2] == ["bot", "list"]:
-        return {"bots": [{"id": "bot-builder", "name": "Builder"}]}
+        paired = {"id": "bot-paired", "name": "Paired", "server": {"name": "server-1"}}
+        return {"bots": [{"id": "bot-builder", "name": "Builder"}, paired]}
     if args[:3] == ["bot", "item", "list"]:
+        if flag("--bot") != "bot-builder":  # as Orca answers for a bot on a paired server
+            raise OrcaError(f"orca bot item list: No bot named {flag('--bot')}")
         rows, start = [i["item"] for i in orca_items()], int(flag("--cursor") or 0)
         more = {"nextCursor": str(start + 3)} if start + 3 < len(rows) else {}
         return {"items": rows[start : start + 3], **more}

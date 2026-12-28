@@ -43,7 +43,8 @@ def cli_runner(command: str = "orca", timeout: int = 60) -> Runner:
 
 
 def bots(run: Runner) -> list[dict[str, Any]]:
-    return run(["bot", "list"])["bots"]
+    """The bots on this computer. Orca also lists those of paired servers, without their Items."""
+    return [b for b in run(["bot", "list"])["bots"] if not b.get("server")]
 
 
 def items(run: Runner, bot_id: str) -> Iterator[dict[str, Any]]:

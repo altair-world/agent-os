@@ -210,7 +210,7 @@ def export(
     known = orca.bots(run)
     missing = set(bots) - {b["name"] for b in known}
     if missing:
-        raise orca.OrcaError(f"no bot named {', '.join(sorted(missing))}")
+        raise orca.OrcaError(f"no bot named {', '.join(sorted(missing))} on this computer")
     found: list[Decision] = []
     for bot in known:
         if bots and bot["name"] not in bots:
