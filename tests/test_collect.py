@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from agent_os import store
 from agent_os.collect import collect_source
 from agent_os.config import GitHubConfig
 from agent_os.demo import FakeGh
@@ -60,7 +59,7 @@ def test_incomplete_collection_keeps_unseen_items(conn):
     truncated = GitHubSource(GitHubConfig(max_items=2), runner=FakeGh("base"))
     s = collect_source(conn, truncated)
     assert s.items_gone == 0
-    assert len(store.open_items(conn)) == 7
+    assert conn.execute("SELECT COUNT(*) FROM work_items WHERE state = 'open'").fetchone()[0] == 7
 
 
 def test_source_error_recorded(conn):
@@ -81,7 +80,7 @@ def test_source_error_recorded(conn):
 
 def test_counts(conn):
     collect_source(conn, src("base"))
-    counts = store.status_counts(conn)
+    counts = dict(conn.execute("SELECT status, COUNT(*) FROM work_items GROUP BY status"))
     assert counts == {"failed": 1, "needs_you": 3, "running": 1, "waiting": 2}
 
 

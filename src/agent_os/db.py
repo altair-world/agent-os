@@ -121,6 +121,24 @@ MIGRATIONS: list[tuple[int, str]] = [
         BEGIN SELECT RAISE(ABORT, 'briefs are kept as review material'); END;
         """,
     ),
+    # Version 3 ran on some machines from an unmerged branch (tables ``wakes`` and
+    # ``watch_runs``), so the number and those names are taken.
+    (
+        4,
+        """
+        -- Decisions exported from Orca Items. ``briefs`` and ``decision_log`` above are
+        -- no longer read or written; they stay so that old data is kept.
+        CREATE TABLE decisions (
+            key         TEXT PRIMARY KEY,
+            status      TEXT NOT NULL,
+            asked_at    TEXT NOT NULL,
+            answered_at TEXT,
+            record_json TEXT NOT NULL,
+            exported_at TEXT NOT NULL
+        );
+        CREATE INDEX decisions_answered ON decisions(answered_at);
+        """,
+    ),
 ]
 
 
@@ -134,7 +152,7 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 30000")
-    # WAL lets the dashboard read while a watcher writes.
+    # WAL lets one command read while another writes.
     conn.execute("PRAGMA journal_mode = WAL")
     migrate(conn)
     return conn

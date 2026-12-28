@@ -7,11 +7,14 @@ import json
 import logging
 import sys
 import tempfile
+from dataclasses import asdict
+from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from agent_os.collect import collect_all
-from agent_os.config import LOOPBACK_HOST, Config, ConfigError, load_config
+from agent_os.config import Config, ConfigError, load_config
 from agent_os.db import open_db
 from agent_os.logs import setup_logging
 from agent_os.sources import build_adapters
@@ -38,11 +41,8 @@ def cmd_init(cfg: Config, args: argparse.Namespace) -> int:
 
 
 def cmd_collect(cfg: Config, args: argparse.Namespace) -> int:
-    from agent_os.decisions import service
-
     with open_db(cfg.db_path) as conn:
         summaries = collect_all(conn, build_adapters(cfg))
-        service.link_briefs(conn)
     if args.json:
         print(
             json.dumps(
@@ -75,139 +75,53 @@ def cmd_collect(cfg: Config, args: argparse.Namespace) -> int:
     return 0 if all(s.ok for s in summaries) else 1
 
 
-def cmd_serve(cfg: Config, args: argparse.Namespace) -> int:
-    import uvicorn
-
-    from agent_os.web.app import create_app
-
-    if args.port:
-        cfg.port = args.port
-    with open_db(cfg.db_path):
-        pass
-    print(f"agent-os dashboard: http://{LOOPBACK_HOST}:{cfg.port}/")
-    uvicorn.run(create_app(cfg), host=LOOPBACK_HOST, port=cfg.port, log_level="warning")
-    return 0
-
-
 def cmd_demo(cfg: Config, args: argparse.Namespace) -> int:
-    """Seed a separate home with synthetic data, for screenshots and trying things out."""
-    from datetime import UTC, datetime
-
+    """Seed a separate home with synthetic data, for trying things out."""
+    from agent_os import decisions
     from agent_os.collect import collect_source
-    from agent_os.decisions import importer, service
-    from agent_os.decisions.brief import parse_brief
-    from agent_os.demo import FakeGh, agent_brief
+    from agent_os.demo import FakeGh, fake_orca
     from agent_os.sources.github import GitHubSource
 
     with open_db(cfg.db_path) as conn:
         for name in args.scenarios:
             summary = collect_source(conn, GitHubSource(cfg.github, runner=FakeGh(name)))
             print(f"[{name}] {summary.line()}")
-        filed = importer.import_current(conn, [GitHubSource(cfg.github, runner=FakeGh())])
-        filed.append(service.file_brief(conn, parse_brief(agent_brief(datetime.now(UTC)))))
-        print(f"briefs: {sum(f.created for f in filed)} filed")
-    print(f"demo data in {cfg.home}; view with: agent-os --home {cfg.home} serve")
+        found = decisions.export(conn, fake_orca)
+        print(f"decisions: {len(found)} from synthetic Orca Items")
+    print(f"demo data in {cfg.home}")
     return 0
 
 
-def _read_json_arg(value: str) -> object:
-    text = sys.stdin.read() if value == "-" else Path(value).read_text(encoding="utf-8")
-    return json.loads(text)
+def _utc(value: str, tz: str = "") -> str:
+    """ISO 8601 in, UTC ISO out. A time without an offset is local time."""
+    dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=ZoneInfo(tz)) if tz else dt.astimezone()
+    return dt.astimezone(UTC).isoformat(timespec="seconds")
 
 
-def _brief_json(conn, row) -> dict:  # type: ignore[no-untyped-def]
-    from agent_os.decisions import service
-    from agent_os.decisions.brief import brief_from_row
+def cmd_decisions(cfg: Config, args: argparse.Namespace) -> int:
+    """Read decisions from Orca Items, record them, print them as JSON Lines."""
+    from agent_os import decisions, orca
 
-    entries = service.log_entries(conn, row["id"])
-    decided = next((e for e in reversed(entries) if e["entry"] in ("decided", "defaulted")), None)
-    decision = None
-    if decided:
-        decision = {
-            "action": decided.get("action", "default"),
-            "option": decided.get("option"),
-            "note": decided.get("note", ""),
-            "decided_at": decided["created_at"],
-        }
-    return {
-        "id": row["id"],
-        "status": row["status"],
-        "created_at": row["created_at"],
-        "work_item_id": row["work_item_id"],
-        "brief": brief_from_row(row).to_json(),
-        "decision": decision,
-        "outcome": row["outcome"],
-        "log": entries,
-    }
-
-
-def cmd_brief(cfg: Config, args: argparse.Namespace) -> int:
-    from agent_os.decisions import importer, service
-    from agent_os.decisions.brief import BriefError, brief_from_row, json_schema, parse_brief
-
-    if args.brief_command == "schema":
-        print(json.dumps(json_schema(), indent=2))
-        return 0
+    try:
+        since = _utc(args.since, cfg.timezone) if args.since else None
+    except ValueError:
+        print(f"error: --since {args.since!r} is not an ISO 8601 time", file=sys.stderr)
+        return 1
     with open_db(cfg.db_path) as conn:
-        service.refresh(conn)
         try:
-            if args.brief_command == "file":
-                brief = parse_brief(_read_json_arg(args.json), tz=cfg.timezone)
-                filed = service.file_brief(conn, brief)
-                print(f"{filed.id}" + ("" if filed.created else " (existing)"))
-                log.info("brief %s filed by %s (created=%s)", filed.id, brief.source, filed.created)
-            elif args.brief_command == "list":
-                rows = service.list_briefs(conn, status=args.status)
-                if args.json:
-                    print(json.dumps([_brief_json(conn, r) for r in rows], indent=2))
-                for r in rows if not args.json else []:
-                    print(f"#{r['id']:<4} {r['status']:<9} {r['risk_level']:<6} {r['title']}")
-            elif args.brief_command == "show":
-                row = service.get(conn, args.id)
-                if row is None:
-                    print(f"no brief {args.id}", file=sys.stderr)
-                    return 1
-                if args.json:
-                    print(json.dumps(_brief_json(conn, row), indent=2))
-                else:
-                    print(brief_from_row(row).to_markdown())
-                    print(f"Status: {row['status']}")
-            elif args.brief_command == "decide":
-                action = "approve" if args.approve else ("modify" if args.modify else "pick")
-                option = args.modify or args.pick
-                payload = service.decide(conn, args.id, action, option=option, note=args.note or "")
-                print(f"decided {payload['option']} ({action})")
-                from agent_os.boards import sync_brief_quietly
-
-                sync_brief_quietly(cfg, conn, args.id)
-            elif args.brief_command == "outcome":
-                service.record_outcome(conn, args.id, args.result, args.note or "")
-                print(f"outcome recorded for #{args.id}")
-            elif args.brief_command == "withdraw":
-                service.withdraw(conn, args.id, args.reason)
-                print(f"withdrew #{args.id}")
-            elif args.brief_command == "import":
-                if args.event:
-                    result = importer.import_event(conn, args.event, adapters=build_adapters(cfg))
-                    if result is None:
-                        print(
-                            f"event {args.event} does not call for a brief (or no longer applies)"
-                        )
-                    filed = [result] if result else []
-                else:
-                    filed = importer.import_current(conn, build_adapters(cfg))
-                for f in filed:
-                    row = service.get(conn, f.id)
-                    tag = "new" if f.created else "existing"
-                    print(f"#{f.id} ({tag}) {row['title']}")
-                if not filed:
-                    print("nothing needs a brief")
-            elif args.brief_command == "expire":
-                for bid in service.expire_overdue(conn):
-                    print(f"#{bid} defaulted")
-        except (BriefError, service.DecisionError, ValueError, OSError) as exc:
+            found = decisions.export(
+                conn, orca.cli_runner(cfg.orca_command), since=since, bots=args.bot or []
+            )
+        except orca.OrcaError as exc:
+            log.error("decision export failed: %s", exc)
             print(f"error: {exc}", file=sys.stderr)
             return 1
+    for d in found:
+        print(json.dumps(asdict(d), sort_keys=True, ensure_ascii=False))
+    answered = sum(d.status == "answered" for d in found)
+    print(f"exported {len(found)} decisions, {answered} answered", file=sys.stderr)
     return 0
 
 
@@ -236,16 +150,13 @@ def cmd_board(cfg: Config, args: argparse.Namespace) -> int:
     with open_db(cfg.db_path) as conn:
         try:
             if args.board_command == "sync":
-                item_ids = brief_ids = None
-                if args.item or args.brief:
-                    item_ids, brief_ids = [], []
-                    for ref in args.item or []:
-                        row = boards.resolve_item(conn, ref)
-                        if row is None:
-                            raise boards.VaultError(f"no work item {ref!r}")
-                        item_ids.append(row["id"])
-                    brief_ids = list(args.brief or [])
-                written = boards.sync_all(conn, vault, item_ids, brief_ids)
+                item_ids = [] if args.item else None
+                for ref in args.item or []:
+                    row = boards.resolve_item(conn, ref)
+                    if row is None:
+                        raise boards.VaultError(f"no work item {ref!r}")
+                    item_ids.append(row["id"])
+                written = boards.sync_all(conn, vault, item_ids)
                 print(f"synced {len(written)} boards into {vault.base}")
             elif args.board_command == "open":
                 item = boards.resolve_item(conn, args.ref)
@@ -316,24 +227,6 @@ def cmd_card(cfg: Config, args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_log(cfg: Config, args: argparse.Namespace) -> int:
-    """Export the append-only decision log as JSON Lines."""
-    from agent_os.decisions import service
-    from agent_os.decisions.brief import normalize_deadline
-
-    since = None
-    if args.since:
-        try:
-            since = normalize_deadline(args.since, cfg.timezone)
-        except (ValueError, KeyError):
-            print(f"error: --since {args.since!r} is not an ISO 8601 time", file=sys.stderr)
-            return 1
-    with open_db(cfg.db_path) as conn:
-        for entry in service.log_entries(conn, brief_id=args.brief, since=since):
-            print(json.dumps(entry, sort_keys=True))
-    return 0
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agent-os", description=__doc__)
     parser.add_argument(
@@ -347,43 +240,16 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("collect", help="snapshot every source and record changes")
     p.add_argument("--json", action="store_true")
 
-    p = sub.add_parser("serve", help="run the dashboard on 127.0.0.1")
-    p.add_argument("--port", type=int)
-
-    brief = sub.add_parser("brief", help="decision briefs: file, list, show, decide ...")
-    bsub = brief.add_subparsers(dest="brief_command", required=True)
-    b = bsub.add_parser("file", help="file a brief from JSON (see skills/decision-brief)")
-    b.add_argument("--json", required=True, help="path to the brief JSON, or - for stdin")
-    b = bsub.add_parser("list", help="list briefs")
-    b.add_argument("--status", choices=["open", "decided", "defaulted", "withdrawn"])
-    b.add_argument("--json", action="store_true")
-    b = bsub.add_parser("show", help="show one brief")
-    b.add_argument("id", type=int)
-    b.add_argument("--json", action="store_true")
-    b = bsub.add_parser("decide", help="decide an open brief")
-    b.add_argument("id", type=int)
-    how = b.add_mutually_exclusive_group(required=True)
-    how.add_argument("--approve", action="store_true", help="take the recommendation")
-    how.add_argument("--pick", metavar="OPTION", help="take another option")
-    how.add_argument("--modify", metavar="OPTION", help="take OPTION changed as --note says")
-    b.add_argument("--note", help="reason, or the modification (required with --modify)")
-    b = bsub.add_parser("outcome", help="record what happened after a decision")
-    b.add_argument("id", type=int)
-    b.add_argument("--result", required=True, choices=["good", "mixed", "bad", "unknown"])
-    b.add_argument("--note")
-    b = bsub.add_parser("withdraw", help="withdraw a brief that no longer applies")
-    b.add_argument("id", type=int)
-    b.add_argument("--reason", required=True)
-    b = bsub.add_parser("import", help="open briefs from CI failures and review requests")
-    b.add_argument("--event", type=int, help="one event id (default: everything current)")
-    bsub.add_parser("expire", help="apply defaults to briefs past their deadline")
-    bsub.add_parser("schema", help="print the brief JSON Schema")
+    p = sub.add_parser("decisions", help="the owner's decisions, from Orca Items")
+    dsub = p.add_subparsers(dest="decisions_command", required=True)
+    d = dsub.add_parser("export", help="read Items, record decisions, print JSON Lines")
+    d.add_argument("--since", help="only Items active since this ISO 8601 time (local by default)")
+    d.add_argument("--bot", action="append", help="only this bot's Items (repeatable)")
 
     board = sub.add_parser("board", help="whiteboards (JSON Canvas) in the Obsidian vault")
     bdsub = board.add_subparsers(dest="board_command", required=True)
-    b = bdsub.add_parser("sync", help="regenerate boards (all open items and briefs by default)")
+    b = bdsub.add_parser("sync", help="regenerate boards (all open items and decisions by default)")
     b.add_argument("--item", action="append", help="work item id or owner/repo#123")
-    b.add_argument("--brief", action="append", type=int, help="brief id")
     b = bdsub.add_parser("open", help="create or refresh a work item's board; print its path")
     b.add_argument("ref", help="work item id or owner/repo#123")
     b = bdsub.add_parser("note", help="append a plan/reasoning/progress note to a board")
@@ -402,10 +268,6 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--tag", action="append")
     c.add_argument("--source", default="agent-os card")
 
-    p = sub.add_parser("log", help="export the decision log as JSON Lines")
-    p.add_argument("--brief", type=int)
-    p.add_argument("--since", help="ISO 8601 time; without an offset it is local time")
-
     p = sub.add_parser("demo", help="seed a separate data directory with synthetic data")
     p.add_argument("--scenarios", nargs="+", default=["base"], choices=["base", "changed"])
     return parser
@@ -414,11 +276,9 @@ def build_parser() -> argparse.ArgumentParser:
 COMMANDS = {
     "init": cmd_init,
     "collect": cmd_collect,
-    "serve": cmd_serve,
-    "brief": cmd_brief,
+    "decisions": cmd_decisions,
     "board": cmd_board,
     "card": cmd_card,
-    "log": cmd_log,
     "demo": cmd_demo,
 }
 

@@ -7,7 +7,7 @@ description: Before starting work on a PR or task tracked by agent-os, open its 
 
 The owner runs many agents at once and cannot read every transcript. Your board is how they see what you are doing: they read the top row and the lane headings, and agents that come after you read the details. Write on the board **before** you start changing code, then keep it current.
 
-Each board is a JSON Canvas file in `<vault>/agent-os/boards/`. agent-os generates the top summary and the Checks, Timeline and Decisions lanes from GitHub and the decision inbox. The **Plan**, **Reasoning** and **Progress** lanes are yours. Regenerating a board never touches the notes you add.
+Each board is a JSON Canvas file in `<vault>/agent-os/boards/`. agent-os generates the top summary and the Checks, Timeline and Decisions lanes from GitHub and from decisions exported from Orca Items. The **Plan**, **Reasoning** and **Progress** lanes are yours. Regenerating a board never touches the notes you add.
 
 ## 1. Open the board before working
 
@@ -50,9 +50,9 @@ agent-os card --title "unit-tests flake: webhook sender timeout" \
 
 Cards are Markdown notes in `<vault>/agent-os/cards/`, linked from every board you name with `--board`. Write them as standalone facts: what, when it applies, what to do.
 
-## 4. Ask decisions through the inbox, not the board
+## 4. Ask decisions in Orca, not on the board
 
-The board shows decisions; it does not ask them. When you need the owner to decide, file a brief (see the `decision-brief` skill). It appears in the board's Decisions lane with a link to its decision board.
+The board shows decisions; it does not ask them. Ask the owner on an Orca Item, and link the PR to that Item so the question and its answer appear in the board's Decisions lane.
 
 ## Rules
 

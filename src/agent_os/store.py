@@ -114,37 +114,3 @@ def insert_event(
         ),
     )
     return cur.lastrowid if cur.rowcount else None
-
-
-def open_items(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    return conn.execute(
-        """
-        SELECT * FROM work_items WHERE state = 'open'
-        ORDER BY CASE status WHEN 'needs_you' THEN 0 WHEN 'failed' THEN 1
-                 WHEN 'running' THEN 2 ELSE 3 END,
-                 COALESCE(external_updated_at, changed_at) DESC
-        """
-    ).fetchall()
-
-
-def item(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row | None:
-    return conn.execute("SELECT * FROM work_items WHERE id = ?", (item_id,)).fetchone()
-
-
-def item_events(conn: sqlite3.Connection, item_id: int, limit: int = 20) -> list[sqlite3.Row]:
-    return conn.execute(
-        "SELECT * FROM events WHERE work_item_id = ? ORDER BY id DESC LIMIT ?", (item_id, limit)
-    ).fetchall()
-
-
-def status_counts(conn: sqlite3.Connection) -> dict[str, int]:
-    counts = {"failed": 0, "needs_you": 0, "running": 0, "waiting": 0}
-    for row in conn.execute(
-        "SELECT status, COUNT(*) AS n FROM work_items WHERE state = 'open' GROUP BY status"
-    ):
-        counts[row["status"]] = row["n"]
-    return counts
-
-
-def sources(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    return conn.execute("SELECT * FROM sources ORDER BY id").fetchall()
