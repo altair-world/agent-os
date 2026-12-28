@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 OWNER = "octo-dev"
@@ -184,42 +184,159 @@ class FakeGh:
         )
 
 
-def agent_brief(now: datetime) -> dict[str, Any]:
-    """A brief as an agent would file it (synthetic)."""
+def _at(clock: str) -> int:
+    return int(datetime.fromisoformat(f"2026-12-19T{clock}:00+00:00").timestamp() * 1000)
+
+
+BOT = {"kind": "bot", "botId": "bot-builder", "chatId": "chat-1"}
+YOU = {"kind": "owner"}
+
+
+def _item(
+    number: int,
+    title: str,
+    log: list[tuple[str, str, dict, dict]],
+    links: list[dict] = (),  # type: ignore[assignment]
+    status: str = "in_progress",
+    now_titled: str | None = None,
+) -> dict[str, Any]:
+    """An Item and its events, in the shape ``orca bot item show --json`` prints."""
+    log = [("09:00", "made", BOT, {"title": title, "status": "planned"}), *log]
+    events = [
+        {"id": f"e{number}{n:02}", "kind": kind, "actor": actor, "data": data, "at": _at(clock)}
+        for n, (clock, kind, actor, data) in enumerate(log, 1)
+    ]
+    asks = [e for e in events if "ask" in e["data"]]
+    question = {"eventId": asks[-1]["id"], "text": "..."} if status == "needs_you" else None
     return {
-        "title": "Drop the legacy sessions table in acme/api",
-        "bottom_line": "Approve dropping the unused sessions table before Friday's release, "
-        "or keep it one more cycle.",
-        "situation": "acme/api#60 moved sessions to Redis two releases ago. The table has had "
-        "no reads for 30 days. It holds 2.1 GB.",
-        "options": [
+        "item": {
+            "uid": f"uid-{number}",
+            "number": number,
+            "owner": {"botId": "bot-builder", "name": "Builder"},
+            "title": now_titled or title,
+            "status": status,
+            "question": question,
+            "links": list(links),
+            "createdAt": events[0]["at"],
+            "updatedAt": events[-1]["at"],
+            "lastActivityAt": events[-1]["at"],
+        },
+        "events": events,
+    }
+
+
+def orca_items() -> list[dict[str, Any]]:
+    """Synthetic Items: one overruled recommendation, one two-part question, one still open."""
+    drop = {
+        "context": "acme/api#60 moved sessions to Redis two releases ago. The old table has had "
+        "no reads for 30 days and holds 2.1 GB.",
+        "questions": [
             {
-                "key": "A",
-                "label": "Drop it in this release",
-                "consequences": "Frees 2.1 GB; cannot be undone without the nightly backup.",
+                "prompt": "Drop the unused `sessions` table before Friday?",
+                "options": [
+                    {"label": "Drop it now", "detail": "frees 2.1 GB; only a backup restores it"},
+                    {"label": "Rename it first", "detail": "a hidden reader fails loudly"},
+                    {"label": "Keep it", "detail": "no risk, the question comes back"},
+                ],
+                "recommended": 1,
+            }
+        ],
+    }
+    release = {
+        "context": "Version 2.4 is ready.",
+        "questions": [
+            {
+                "prompt": "Release today?",
+                "options": [{"label": "Today"}, {"label": "Monday"}],
+                "recommended": 0,
             },
             {
-                "key": "B",
-                "label": "Rename it now, drop next release",
-                "consequences": "A hidden reader fails loudly but recoverably; one more cycle of "
-                "storage.",
-            },
-            {
-                "key": "C",
-                "label": "Keep it",
-                "consequences": "No risk, no cleanup; the question comes back.",
+                "prompt": "Which channels get the note?",
+                "options": [{"label": "Blog"}, {"label": "Email"}, {"label": "Changelog"}],
+                "multi": True,
             },
         ],
-        "recommendation": "B",
-        "recommendation_why": "Renaming flushes out any reader we missed while staying "
-        "reversible; one more cycle of storage is cheap.",
-        "risk_level": "high",
-        "reversibility": "costly",
-        "risk_notes": "If a hidden reader exists it errors after the rename; renaming back "
-        "restores it in seconds.",
-        "deadline": (now + timedelta(hours=30)).isoformat(timespec="seconds"),
-        "default_option": "C",
-        "work_item": "acme/api#60",
-        "source": "claude-code:api-cleanup",
-        "dedupe_key": "acme/api#60:drop-sessions-table",
     }
+    cache = {
+        "questions": [
+            {
+                "prompt": "Merge the cache spike?",
+                "options": [{"label": "Merge"}, {"label": "Close it"}],
+                "recommended": 1,
+            }
+        ]
+    }
+    return [
+        _item(
+            21,
+            "Sessions table in acme/api",
+            [
+                ("10:00", "commented", BOT, {"text": "...", "ask": drop}),
+                ("10:00", "status", BOT, {"from": "in_progress", "to": "needs_you"}),
+                ("10:20", "commented", YOU, {"text": "Keep it", "answers": "e2102"}),
+                ("10:20", "status", YOU, {"from": "needs_you", "to": "in_progress"}),
+                ("11:00", "commented", YOU, {"text": "Keeping it until the audit is over."}),
+            ],
+            links=[{"kind": "pr", "ref": "acme/api#60", "pr": None}],
+            now_titled="Sessions table in acme/api: kept",
+        ),
+        _item(
+            22,
+            "Release 2.4",
+            [
+                ("12:00", "commented", BOT, {"text": "...", "ask": release}),
+                (
+                    "12:30",
+                    "commented",
+                    YOU,
+                    {
+                        "text": "Release today? → Today\n"
+                        "Which channels get the note? → Blog, Changelog",
+                        "answers": "e2202",
+                    },
+                ),
+            ],
+            status="done",
+        ),
+        _item(
+            23,
+            "Cache spike",
+            [("13:00", "commented", BOT, {"text": "...", "ask": cache})],
+            links=[{"kind": "url", "ref": "https://github.com/acme/widgets/pull/99"}],
+            status="needs_you",
+        ),
+        _item(24, "Weekly summary", [("14:00", "commented", BOT, {"text": "Sent."})]),
+    ]
+
+
+def fake_claude(prompt: str) -> dict[str, Any]:
+    """Stands in for ``claude -p``: agrees with the agent, abstains without a recommendation."""
+    asked = json.loads(prompt[prompt.index("\n{") :])
+    number = next(
+        (o["number"] for o in asked["options"] if o["label"] == asked["agent_recommends"]), None
+    )
+    reason = "The agent recommends it." if number else "Nothing hints at the answer."
+    reply = {"choice": number, "answer": None, "confidence": 0.7, "reason": reason}
+    return {"is_error": False, "result": json.dumps(reply), "modelUsage": {"synthetic-model": {}}}
+
+
+def fake_orca(args: list[str]) -> dict[str, Any]:
+    """Stands in for the read commands of ``orca``, with small pages."""
+
+    def flag(name: str) -> str:
+        return args[args.index(name) + 1] if name in args else ""
+
+    if args[:2] == ["bot", "list"]:
+        return {"bots": [{"id": "bot-builder", "name": "Builder"}]}
+    if args[:3] == ["bot", "item", "list"]:
+        rows, start = [i["item"] for i in orca_items()], int(flag("--cursor") or 0)
+        more = {"nextCursor": str(start + 3)} if start + 3 < len(rows) else {}
+        return {"items": rows[start : start + 3], **more}
+    if args[:3] == ["bot", "item", "show"]:
+        found = next(i for i in orca_items() if str(i["item"]["number"]) == args[3])
+        ids = [e["id"] for e in found["events"]]
+        start = ids.index(flag("--after")) + 1 if "--after" in args else 0
+        page = found["events"][start : start + 3]
+        more = {"nextCursor": page[-1]["id"]} if start + 3 < len(ids) else {}
+        return {"item": found["item"], "events": page, **more}
+    raise ValueError(f"the synthetic orca does not know {args}")

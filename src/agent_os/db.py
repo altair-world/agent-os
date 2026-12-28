@@ -121,6 +121,74 @@ MIGRATIONS: list[tuple[int, str]] = [
         BEGIN SELECT RAISE(ABORT, 'briefs are kept as review material'); END;
         """,
     ),
+    # Version 3 ran on some machines from an unmerged branch (tables ``wakes`` and
+    # ``watch_runs``), so the number and those names are taken.
+    (
+        4,
+        """
+        -- Decisions exported from Orca Items. ``briefs`` and ``decision_log`` above are
+        -- no longer read or written; they stay so that old data is kept.
+        CREATE TABLE decisions (
+            key         TEXT PRIMARY KEY,
+            status      TEXT NOT NULL,
+            asked_at    TEXT NOT NULL,
+            answered_at TEXT,
+            record_json TEXT NOT NULL,
+            exported_at TEXT NOT NULL
+        );
+        CREATE INDEX decisions_answered ON decisions(answered_at);
+        """,
+    ),
+    (
+        5,
+        """
+        -- Calls to Orca automation webhooks, and the changes each one reported.
+        CREATE TABLE outbox (
+            id         TEXT PRIMARY KEY,
+            hook       TEXT NOT NULL,
+            body_json  TEXT NOT NULL,
+            status     TEXT NOT NULL CHECK (status IN
+                       ('queued', 'sending', 'delivered', 'failed', 'unconfirmed')),
+            attempts   INTEGER NOT NULL DEFAULT 0,
+            error      TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE outbox_keys (
+            key       TEXT PRIMARY KEY,
+            outbox_id TEXT REFERENCES outbox(id)  -- NULL: handled without a call
+        );
+        -- Events from before the watcher existed are old news.
+        INSERT INTO outbox_keys (key)
+            SELECT dedupe_key FROM events WHERE dedupe_key IS NOT NULL;
+        """,
+    ),
+    (
+        6,
+        """
+        -- Nightly shadow review; see agent_os.review.
+        CREATE TABLE shadow_days (
+            day       TEXT PRIMARY KEY,
+            scheduled INTEGER NOT NULL,  -- 0: only asked for by hand
+            read_at   TEXT NOT NULL,
+            reported  INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE shadow_predictions (
+            key             TEXT PRIMARY KEY,
+            ref             TEXT NOT NULL,
+            day             TEXT NOT NULL,
+            record_json     TEXT NOT NULL,  -- the decision as it was read that day
+            status          TEXT NOT NULL CHECK (status IN ('pending', 'failed', 'abstained',
+                            'unscored', 'match', 'mismatch')),
+            prediction_json TEXT,
+            model           TEXT,
+            error           TEXT,
+            bad_replies     INTEGER NOT NULL DEFAULT 0,
+            tried_at        TEXT
+        );
+        CREATE INDEX shadow_predictions_day ON shadow_predictions(day);
+        """,
+    ),
 ]
 
 
@@ -134,7 +202,7 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 30000")
-    # WAL lets the dashboard read while a watcher writes.
+    # WAL lets one command read while another writes.
     conn.execute("PRAGMA journal_mode = WAL")
     migrate(conn)
     return conn

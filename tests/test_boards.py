@@ -2,21 +2,18 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from agent_os import boards
+from agent_os import boards, decisions
 from agent_os.boards import generate
 from agent_os.boards.canvas import GEN_PREFIX, Canvas, is_generated, merge_generated, validate
 from agent_os.boards.distill import ACCEPTED_TEMPLATE, distill, normalize_step
 from agent_os.boards.vault import Vault, VaultError
 from agent_os.collect import collect_source
 from agent_os.config import GitHubConfig
-from agent_os.decisions import importer, service
-from agent_os.decisions.brief import parse_brief
-from agent_os.demo import FakeGh, agent_brief
+from agent_os.demo import FakeGh, fake_orca
 from agent_os.sources.github import GitHubSource
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -34,12 +31,7 @@ def vault(tmp_path, cfg):
 @pytest.fixture
 def seeded(conn):
     collect_source(conn, GitHubSource(GitHubConfig(), runner=FakeGh("base")))
-    importer.import_current(
-        conn,
-        [GitHubSource(GitHubConfig(), runner=FakeGh())],
-        now=datetime(2026, 12, 19, 12, tzinfo=UTC),
-    )
-    service.file_brief(conn, parse_brief(agent_brief(datetime.now(UTC))))
+    decisions.export(conn, fake_orca)
     return conn
 
 
@@ -157,28 +149,36 @@ def test_work_board_content(seeded, vault):
     assert labels == generate.WORK_LANES
     assert any(t.startswith("# acme/widgets#101: Add retry") for t in texts)
     assert any("unit-tests: failure" in t for t in texts)
-    assert any("[[decision-" in t for t in texts)  # decision lane links its board
     assert any(n["type"] == "link" for n in data["nodes"])
 
 
-def test_decision_board_marks_recommendation_and_choice(seeded, vault, cfg):
-    bid = next(r["id"] for r in service.open_briefs(seeded) if r["risk_level"] == "high")
-    service.decide(seeded, bid, "pick", option="C", note="too risky before the release")
-    boards.sync_brief_quietly(cfg, seeded, bid)
-    data = vault.read_canvas(generate.decision_board_rel(bid))
+def test_decision_board_marks_recommendation_and_choice(seeded, vault):
+    generate.sync_all(seeded, vault)
+    data = vault.read_canvas("boards/decision-item-21-e2102.canvas")
     assert validate(data) == []
     by_text = {n.get("text", "").split("\n")[0]: n for n in data["nodes"]}
-    assert by_text["### B. Rename it now, drop next release"]["color"] == "5"  # recommended
-    assert by_text["### C. Keep it"]["color"] == "4"  # chosen
-    assert any(t.startswith("## Owner chose C") for t in by_text)
-    cards = vault.list("cards", "decision-*.md")
-    assert len(cards) == 1
-    card = vault.read_text(cards[0])
-    assert card.startswith("---\nsource: agent-os decision")
-    assert "- chose: C. Keep it (pick)" in card and "too risky" in card
-    assert f"[[decision-{bid}.canvas]]" in card
+    assert by_text["### Rename it first"]["color"] == "5"  # recommended
+    assert by_text["### Keep it"]["color"] == "4"  # chosen
+    assert "Keep it" in by_text["## Owner's answer"]["text"]
+    card = vault.read_text("cards/decision-item-21-e2102.md")
+    assert "- answer: Keep it" in card and "- recommended: Rename it first" in card
+    assert "[[decision-item-21-e2102.canvas]]" in card
     links = next(n for n in data["nodes"] if n.get("text", "").startswith("**Links:**"))
-    assert "[[" + cards[0].split("/")[-1][:-3] + "]]" in links["text"]
+    assert "[[work-github-acme-api-60.canvas|work board acme/api#60]]" in links["text"]
+    assert "[[decision-item-21-e2102]]" in links["text"]
+
+
+def test_open_question_has_a_board_but_no_card(seeded, vault):
+    generate.sync_all(seeded, vault)
+    texts = [
+        n.get("text", "")
+        for n in vault.read_canvas("boards/decision-item-23-e2302.canvas")["nodes"]
+    ]
+    assert any("Status: **open**" in t for t in texts)
+    assert len(vault.list("cards", "decision-*.md")) == 3
+    # Linked by URL rather than by PR reference, and still on the PR's board.
+    work = vault.read_canvas("boards/work-github-acme-widgets-99.canvas")
+    assert any("[[decision-item-23-e2302.canvas" in n.get("text", "") for n in work["nodes"])
 
 
 def test_regeneration_keeps_hand_made_nodes(seeded, vault):
@@ -303,13 +303,24 @@ def test_new_board_uses_template_only_after_owner_adopts_it(seeded, vault):
     assert validate(vault.read_canvas(rel)) == []
 
 
+def test_task_board_before_there_is_a_pr(vault):
+    rel, created = boards.open_task_board(vault, "Retry webhook deliveries")
+    assert created and rel == "boards/work-task-retry-webhook-deliveries.canvas"
+    note = generate.add_note(vault, rel, "plan", "Read the sender")
+    assert boards.open_task_board(vault, "Retry webhook deliveries") == (rel, False)
+    data = vault.read_canvas(rel)
+    assert validate(data) == [] and note in {n["id"] for n in data["nodes"]}
+    lanes = [n["label"] for n in data["nodes"] if n["type"] == "group"]
+    assert lanes == ["Plan", "Reasoning", "Progress"]
+
+
 def test_distill_with_too_few_boards_writes_nothing(seeded, vault):
     generate.sync_item(seeded, vault, item(seeded, "acme/api#57"))
     assert distill(vault, min_support=3)["files"] == []
     assert not vault.path("templates").exists()
 
 
-# --- CLI and dashboard -----------------------------------------------------
+# --- CLI -----------------------------------------------------
 
 
 def test_cli_board_commands(tmp_path, capsys, monkeypatch):
@@ -370,19 +381,6 @@ def test_cli_board_without_vault(tmp_path, capsys):
 
     assert cli.main(["--home", str(tmp_path / "h"), "board", "sync"]) == 2
     assert "set [vault] path" in capsys.readouterr().err
-
-
-def test_dashboard_links_rows_to_boards(seeded, vault, cfg):
-    from fastapi.testclient import TestClient
-
-    from agent_os.web.app import create_app
-
-    generate.sync_item(seeded, vault, item(seeded, "acme/api#57"))
-    html = TestClient(create_app(cfg), base_url="http://127.0.0.1:8377").get("/").text
-    assert html.count('class="board"') == 1
-    assert (
-        "obsidian://open?vault=vault&amp;file=agent-os%2Fboards%2Fwork-github-acme-api-57" in html
-    )
 
 
 def test_tests_run_with_a_fake_home():

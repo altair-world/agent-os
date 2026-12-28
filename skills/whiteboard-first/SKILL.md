@@ -1,19 +1,27 @@
 ---
 name: whiteboard-first
-description: Before starting work on a PR or task tracked by agent-os, open its whiteboard (a JSON Canvas board in the owner's Obsidian vault) and write your plan there; keep the board updated with reasoning and progress as you work, and put reusable knowledge into cards. Use at the start of any task on a watched PR, and whenever your plan changes.
+description: Whiteboard first, then work. Before starting a task or PR, open its whiteboard (a JSON Canvas board in the owner's Obsidian vault) and write your plan there; keep it updated with reasoning and progress, and put reusable knowledge into cards. Use at the start of any task that takes more than a few minutes, and whenever your plan changes.
 ---
 
 # Whiteboard first
 
 The owner runs many agents at once and cannot read every transcript. Your board is how they see what you are doing: they read the top row and the lane headings, and agents that come after you read the details. Write on the board **before** you start changing code, then keep it current.
 
-Each board is a JSON Canvas file in `<vault>/agent-os/boards/`. agent-os generates the top summary and the Checks, Timeline and Decisions lanes from GitHub and the decision inbox. The **Plan**, **Reasoning** and **Progress** lanes are yours. Regenerating a board never touches the notes you add.
+Each board is a JSON Canvas file in `<vault>/agent-os/boards/`. agent-os generates the top summary and the Checks, Timeline and Decisions lanes from GitHub and from decisions exported from Orca Items. The **Plan**, **Reasoning** and **Progress** lanes are yours. Regenerating a board never touches the notes you add.
 
 ## 1. Open the board before working
 
 ```sh
 agent-os board open owner/repo#123      # creates or refreshes it; prints the path and an obsidian:// link
 ```
+
+No PR yet? Open a board for the task. The command prints the board's path; use that path where the examples below say `owner/repo#123`:
+
+```sh
+agent-os board open --task "Retry webhook deliveries"   # boards/work-task-retry-webhook-deliveries.canvas
+```
+
+Once there is a PR, open its board and add a Progress note there that names the task board.
 
 If the owner has adopted a template (`agent-os/templates/work.canvas`), a new board starts with its steps as `[] step` notes in your lanes. Follow them, or say in Reasoning why you are not.
 
@@ -50,9 +58,9 @@ agent-os card --title "unit-tests flake: webhook sender timeout" \
 
 Cards are Markdown notes in `<vault>/agent-os/cards/`, linked from every board you name with `--board`. Write them as standalone facts: what, when it applies, what to do.
 
-## 4. Ask decisions through the inbox, not the board
+## 4. Ask decisions in Orca, not on the board
 
-The board shows decisions; it does not ask them. When you need the owner to decide, file a brief (see the `decision-brief` skill). It appears in the board's Decisions lane with a link to its decision board.
+The board shows decisions; it does not ask them. Ask the owner on an Orca Item, as the `orca-decisions` skill describes, and link the PR to it. The question and its answer then appear in the board's Decisions lane.
 
 ## Rules
 

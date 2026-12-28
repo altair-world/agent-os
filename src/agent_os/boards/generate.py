@@ -31,14 +31,13 @@ from agent_os.boards.canvas import (
     validate,
 )
 from agent_os.boards.vault import Vault
-from agent_os.decisions import service
-from agent_os.decisions.brief import brief_from_row
+from agent_os.decisions import Decision, recorded
 
 LANE_W, LANE_GAP, LANE_Y, PAD, NOTE_H, NOTE_GAP = 400, 40, 260, 30, 120, 30
 WORK_LANES = ["Checks", "Timeline", "Decisions", "Plan", "Reasoning", "Progress", "Cards"]
 AGENT_LANES = ("plan", "reasoning", "progress")
 STATUS_COLORS = {"failed": RED, "needs_you": ORANGE, "running": CYAN}
-RISK_COLORS = {"high": RED, "medium": ORANGE, "low": GREEN}
+DECISION_COLORS = {"open": ORANGE, "answered": GREEN}
 
 
 def slugify(text: str, limit: int = 60) -> str:
@@ -50,8 +49,14 @@ def work_board_rel(item: sqlite3.Row | dict[str, Any]) -> str:
     return f"boards/work-{item['source_id']}-{slugify(item['external_id'])}.canvas"
 
 
-def decision_board_rel(brief_id: int) -> str:
-    return f"boards/decision-{brief_id}.canvas"
+def decision_board_rel(d: Decision) -> str:
+    return f"boards/decision-{d.ref}.canvas"
+
+
+def item_decisions(conn: sqlite3.Connection, item: sqlite3.Row) -> list[Decision]:
+    """Decisions whose Orca Item links this work item, newest first."""
+    names = {item["external_id"], item["url"]}
+    return [d for d in reversed(recorded(conn)) if names.intersection(d.links)]
 
 
 def wikilink(rel: str, alias: str | None = None) -> str:
@@ -214,14 +219,13 @@ def build_work_board(
             chain=True,
         )
 
-    for row in service.briefs_for_item(conn, item["id"]):
-        choice = f" → {row['decision_option']}" if row["decision_option"] else ""
+    for d in item_decisions(conn, item):
         lanes["Decisions"].add(
-            f"brief:{row['id']}",
-            f"**Decision #{row['id']}** ({row['status']}{choice})\n\n{row['bottom_line']}\n\n"
-            f"{wikilink(decision_board_rel(row['id']), 'decision board')}",
+            f"decision:{d.ref}",
+            f"**{d.question}**\n\n{answer_text(d)}\n\n"
+            f"{wikilink(decision_board_rel(d), 'decision board')}",
             height=170,
-            color=RISK_COLORS.get(row["risk_level"]),
+            color=DECISION_COLORS.get(d.status),
         )
 
     for lane in AGENT_LANES:
@@ -242,124 +246,73 @@ def build_work_board(
     return c
 
 
-def build_decision_board(
-    conn: sqlite3.Connection, vault: Vault, row: sqlite3.Row, existing: dict[str, Any] | None
-) -> Canvas:
-    board = decision_board_rel(row["id"])
-    brief = brief_from_row(row)
+def build_task_board(board: str, title: str) -> Canvas:
+    """The agent lanes alone, in the same columns as on a PR's board."""
     c = Canvas()
-    n_opts = len(brief.options)
-    width = max(n_opts, 3) * (LANE_W + LANE_GAP) - LANE_GAP
-    bluf = c.text(
-        gen_id(f"{board}:bluf"),
+    first = WORK_LANES.index("Plan")
+    width = len(AGENT_LANES) * (LANE_W + LANE_GAP) - LANE_GAP
+    c.text(gen_id(f"{board}:summary"), lane_x(first), 0, width, 220, f"# {title}")
+    for i in range(first, first + len(AGENT_LANES)):
+        Lane(c, board, WORK_LANES[i], i, PURPLE).close()
+    return c
+
+
+def answer_text(d: Decision) -> str:
+    if d.status == "answered":
+        return f"Owner: {d.answer}"
+    return {"open": "Waiting for the owner", "skipped": "Skipped by the owner"}.get(
+        d.status, "Closed without an answer"
+    )
+
+
+def build_decision_board(vault: Vault, d: Decision, item: sqlite3.Row | None) -> Canvas:
+    board = decision_board_rel(d)
+    c = Canvas()
+    width = max(len(d.options), 3) * (LANE_W + LANE_GAP) - LANE_GAP
+    question = c.text(
+        gen_id(f"{board}:question"),
         0,
         0,
         width,
         160,
-        f"# Decision #{row['id']}: {brief.title}\n\n**Bottom line:** {brief.bottom_line}"
-        f"\n\nStatus: **{row['status']}**",
-        color=RISK_COLORS.get(brief.risk_level),
+        f"# {d.question}\n\nOrca Item {d.item} ({d.bot}): {d.title}\n\nStatus: **{d.status}**",
+        color=DECISION_COLORS.get(d.status),
     )
-    situation = c.text(
-        gen_id(f"{board}:situation"), 0, 200, width, 200, f"## Situation\n\n{brief.situation}"
-    )
-    c.edge(gen_id(f"{board}:e:bluf"), bluf, situation, from_side="bottom", to_side="top")
-    decided = [e for e in service.log_entries(conn, row["id"]) if e["entry"] == "decided"]
-    chosen = decided[-1]["option"] if decided else row["decision_option"]
-    y_opt = 460
-    option_ids = {}
-    for i, o in enumerate(brief.options):
-        color = GREEN if o.key == chosen else (CYAN if o.key == brief.recommendation else None)
-        tags = []
-        if o.key == brief.recommendation:
-            tags.append("recommended")
-        if o.key == chosen:
-            tags.append("chosen")
-        if o.key == brief.default_option:
-            tags.append("default")
+    y, above = 200, question
+    if d.context:
+        above = c.text(gen_id(f"{board}:context"), 0, y, width, 200, f"## Context\n\n{d.context}")
+        c.edge(gen_id(f"{board}:e:q"), question, above, from_side="bottom", to_side="top")
+        y += 260
+    for i, o in enumerate(d.options):
+        chosen, recommended = o["label"] in d.picks, o["label"] == d.recommended
+        tags = [t for t, on in (("recommended", recommended), ("chosen", chosen)) if on]
         nid = c.text(
-            gen_id(f"{board}:opt:{o.key}"),
+            gen_id(f"{board}:opt:{i}"),
             lane_x(i),
-            y_opt,
+            y,
             LANE_W,
             200,
-            f"### {o.key}. {o.label}\n\n{o.consequences}"
-            + (f"\n\n_{', '.join(tags)}_" if tags else ""),
-            color=color,
+            f"### {o['label']}\n\n{o['detail']}" + (f"\n\n_{', '.join(tags)}_" if tags else ""),
+            color=GREEN if chosen else (CYAN if recommended else None),
         )
-        option_ids[o.key] = nid
-        c.edge(gen_id(f"{board}:e:opt:{o.key}"), situation, nid, from_side="bottom", to_side="top")
-    y = y_opt + 260
-    rec = c.text(
-        gen_id(f"{board}:rec"),
-        0,
-        y,
-        width // 2 - 20,
-        180,
-        f"## Recommendation: {brief.recommendation}\n\n{brief.recommendation_why}",
-        color=CYAN,
-    )
-    c.edge(
-        gen_id(f"{board}:e:rec"),
-        option_ids[brief.recommendation],
-        rec,
-        label="why",
-        from_side="bottom",
-        to_side="top",
-    )
-    deadline = (
-        f"\n\n**Deadline:** {brief.deadline}; default {brief.default_option}"
-        if brief.deadline
-        else ""
-    )
-    c.text(
-        gen_id(f"{board}:risk"),
-        width // 2 + 20,
-        y,
-        width // 2 - 20,
-        180,
-        f"## Risk: {brief.risk_level}, {brief.reversibility}\n\n{brief.risk_notes}{deadline}",
-        color=RISK_COLORS.get(brief.risk_level),
-    )
-    y += 220
-    if decided:
-        d = decided[-1]
-        note = f"\n\n> {d['note']}" if d.get("note") else ""
-        dec = c.text(
-            gen_id(f"{board}:decision"),
+        c.edge(gen_id(f"{board}:e:opt:{i}"), above, nid, from_side="bottom", to_side="top")
+    if d.options:
+        y += 260
+    if d.status == "answered":
+        when = (d.answered_at or "")[:16].replace("T", " ")
+        c.text(
+            gen_id(f"{board}:answer"),
             0,
             y,
             width,
             150,
-            f"## Owner chose {d['option']}. {d['option_label']} ({d['action']})"
-            f"\n\n{d['created_at'][:16].replace('T', ' ')} UTC{note}",
+            f"## Owner's answer\n\n{d.answer}\n\n{when} UTC",
             color=GREEN,
         )
-        c.edge(
-            gen_id(f"{board}:e:decision"), option_ids[d["option"]], dec, label="chosen", color=GREEN
-        )
         y += 190
-    outcomes = [e for e in service.log_entries(conn, row["id"]) if e["entry"] == "outcome"]
-    if outcomes:
-        o = outcomes[-1]
-        c.text(
-            gen_id(f"{board}:outcome"),
-            0,
-            y,
-            width,
-            120,
-            f"## Outcome: {o['result']}\n\n{o.get('note', '')}",
-        )
-        y += 160
-    links = []
-    if row["work_item_id"]:
-        item = conn.execute(
-            "SELECT * FROM work_items WHERE id = ?", (row["work_item_id"],)
-        ).fetchone()
-        if item is not None:
-            links.append(wikilink(work_board_rel(item), f"work board {item['external_id']}"))
-    for rel in cards_for(vault, board):
-        links.append(wikilink(rel))
+    links = [wikilink(rel) for rel in cards_for(vault, board)]
+    if item is not None:
+        links.insert(0, wikilink(work_board_rel(item), f"work board {item['external_id']}"))
     if links:
         c.text(gen_id(f"{board}:links"), 0, y, width, 100, "**Links:** " + " · ".join(links))
     return c
@@ -392,40 +345,42 @@ def sync_item(conn: sqlite3.Connection, vault: Vault, item: sqlite3.Row) -> str:
     return rel
 
 
-def sync_brief(conn: sqlite3.Connection, vault: Vault, row: sqlite3.Row) -> str:
-    rel = decision_board_rel(row["id"])
-    write_board(vault, rel, build_decision_board(conn, vault, row, vault.read_canvas(rel)))
-    if row["status"] in ("decided", "defaulted"):
-        write_decision_card(conn, vault, row)
-        # Rebuild once more so the new card is linked from the board.
-        write_board(vault, rel, build_decision_board(conn, vault, row, vault.read_canvas(rel)))
+def sync_decision(conn: sqlite3.Connection, vault: Vault, d: Decision) -> str:
+    rel = decision_board_rel(d)
+    item = next(
+        (
+            r
+            for link in d.links
+            if (
+                r := conn.execute(
+                    "SELECT * FROM work_items WHERE external_id = ? OR url = ?", (link, link)
+                ).fetchone()
+            )
+        ),
+        None,
+    )
+    if d.status == "answered":  # first, so that the board links its card
+        write_decision_card(vault, d, item)
+    write_board(vault, rel, build_decision_board(vault, d, item))
     return rel
 
 
 def sync_all(
-    conn: sqlite3.Connection,
-    vault: Vault,
-    item_ids: list[int] | None = None,
-    brief_ids: list[int] | None = None,
+    conn: sqlite3.Connection, vault: Vault, item_ids: list[int] | None = None
 ) -> list[str]:
-    written = []
+    """Regenerate the boards of ``item_ids``, or of every open item and decision."""
     if item_ids is None:
         items = conn.execute("SELECT * FROM work_items WHERE state = 'open'").fetchall()
+        decisions = recorded(conn)
     else:
         items = [
             r
             for i in item_ids
             if (r := conn.execute("SELECT * FROM work_items WHERE id = ?", (i,)).fetchone())
         ]
-    for item in items:
-        written.append(sync_item(conn, vault, item))
-    if brief_ids is None:
-        briefs = conn.execute("SELECT * FROM briefs").fetchall()
-    else:
-        briefs = [r for i in brief_ids if (r := service.get(conn, i))]
-    for row in briefs:
-        written.append(sync_brief(conn, vault, row))
-    return written
+        decisions = list({d.key: d for i in items for d in item_decisions(conn, i)}.values())
+    written = [sync_decision(conn, vault, d) for d in decisions]
+    return written + [sync_item(conn, vault, i) for i in items]
 
 
 def _today() -> str:
@@ -448,57 +403,33 @@ def write_card(
     boards: list[str] | None = None,
     tags: list[str] | None = None,
     source: str = "agent-os",
-    slug: str | None = None,
 ) -> str:
-    rel = f"cards/{slug or slugify(title)}.md"
+    rel = f"cards/{slugify(title)}.md"
     vault.write_text(rel, card_text(title, body, boards or [], tags or [], source))
     return rel
 
 
-def write_decision_card(conn: sqlite3.Connection, vault: Vault, row: sqlite3.Row) -> str:
-    brief = brief_from_row(row)
-    entries = service.log_entries(conn, row["id"])
-    decided = next((e for e in reversed(entries) if e["entry"] in ("decided", "defaulted")), None)
-    outcome = next((e for e in reversed(entries) if e["entry"] == "outcome"), None)
-    if decided and decided["entry"] == "decided":
-        chose = f"{decided['option']}. {decided['option_label']} ({decided['action']})"
-        why = decided.get("note") or "(no reason given)"
-    else:
-        default = brief.option(row["decision_option"] or "")
-        chose = f"{default.key}. {default.label} (default, no answer)" if default else "default"
-        why = "deadline passed without an answer"
-    rec = brief.option(brief.recommendation)
+def write_decision_card(vault: Vault, d: Decision, item: sqlite3.Row | None) -> str:
     body = "\n".join(
         [
-            f"- question: {brief.bottom_line}",
-            "- options: " + "; ".join(f"{o.key}. {o.label}" for o in brief.options),
-            f"- recommended: {brief.recommendation}. {rec.label if rec else ''}"
-            f" ({brief.recommendation_why})",
-            f"- chose: {chose}",
-            f"- why: {why}",
-            f"- risk: {brief.risk_level}, {brief.reversibility}",
-            "- outcome: "
-            + (
-                f"{outcome['result']}: {outcome.get('note', '')}" if outcome else "not recorded yet"
-            ),
+            f"- question: {d.question}",
+            "- options: " + ("; ".join(o["label"] for o in d.options) or "none given"),
+            f"- recommended: {d.recommended or 'nothing'}",
+            f"- answer: {d.answer}",
+            f"- when: {(d.answered_at or '')[:10]}",
         ]
     )
-    boards = [decision_board_rel(row["id"])]
-    if row["work_item_id"]:
-        item = conn.execute(
-            "SELECT * FROM work_items WHERE id = ?", (row["work_item_id"],)
-        ).fetchone()
-        if item is not None:
-            boards.append(work_board_rel(item))
-    return write_card(
-        vault,
-        f"Decision {row['id']}: {brief.title}",
-        body,
-        boards,
-        tags=["decision"],
-        source=f"agent-os decision {row['id']}",
-        slug=f"decision-{row['id']}-{slugify(brief.title, 40)}",
-    )
+    boards = [decision_board_rel(d)] + ([work_board_rel(item)] if item is not None else [])
+    rel = f"cards/decision-{d.ref}.md"
+    # A rewrite of the same answer keeps the card's date.
+    old = vault.read_text(rel)
+    captured = re.search(r"^captured: (\S+)$", old or "", re.MULTILINE)
+    text = card_text(f"Decision: {d.question}", body, boards, ["decision"], f"Orca Item {d.item}")
+    if captured:
+        text = text.replace(f"captured: {_today()}", captured.group(0), 1)
+    if text != old:
+        vault.write_text(rel, text)
+    return rel
 
 
 def add_note(vault: Vault, board_rel: str, lane: str, text: str) -> str:

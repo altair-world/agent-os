@@ -17,6 +17,7 @@ REPO = Path(__file__).resolve().parents[1]
         "data/agent-os.sqlite3",
         ".agent-os/config.toml",
         "config.toml",
+        "webhooks.json",
         "logs/watch.log",
         "boards/work-acme.canvas",
         "decisions.jsonl",
@@ -134,3 +135,13 @@ def test_install_hooks_never_writes_through_global_hooks_path(tmp_path):
     assert dispatch.read_text() == "#!/bin/sh\necho dispatcher\n"
     installed = repo / ".git" / "hooks" / "pre-commit"
     assert "agent_os.privacy_guard" in installed.read_text()
+
+
+def test_cards_and_reviews_from_the_vault_are_refused():
+    from agent_os.boards.generate import card_text
+
+    review = "---\nsource: agent-os shadow review\ncaptured: 2026-12-19\ntags: [agent-os, review]\n"
+    for text in (review, card_text("T", "body", [], [], "x")):
+        assert [v.reason for v in pg.check_content("notes/x.md", text)] == [
+            "card or review from the vault"
+        ]

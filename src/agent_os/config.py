@@ -13,9 +13,6 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-LOOPBACK_HOST = "127.0.0.1"
-DEFAULT_PORT = 8377
-
 
 class ConfigError(ValueError):
     """Raised when the config file is malformed."""
@@ -40,12 +37,13 @@ class GitHubConfig:
 @dataclass
 class Config:
     home: Path
-    port: int = DEFAULT_PORT
-    refresh_seconds: int = 15
     timezone: str = ""
     # Obsidian vault root. agent-os writes only inside <vault>/agent-os/.
     vault: Path | None = None
     github: GitHubConfig = field(default_factory=GitHubConfig)
+    orca_command: str = "orca"
+    claude_command: str = "claude"
+    claude_model: str = ""
 
     @property
     def db_path(self) -> Path:
@@ -104,12 +102,6 @@ def load_config(home: Path | None = None) -> Config:
 
 
 def apply_config(cfg: Config, data: dict[str, Any]) -> Config:
-    dash = _section(data, "dashboard")
-    cfg.port = _typed(dash, "port", int, cfg.port, "dashboard")
-    cfg.refresh_seconds = _typed(dash, "refresh_seconds", int, cfg.refresh_seconds, "dashboard")
-    if "host" in dash and dash["host"] != LOOPBACK_HOST:
-        raise ConfigError("dashboard.host is fixed to 127.0.0.1; remote exposure is not supported")
-
     general = _section(data, "general")
     cfg.timezone = _typed(general, "timezone", str, cfg.timezone, "general")
     if cfg.timezone:
@@ -136,10 +128,13 @@ def apply_config(cfg: Config, data: dict[str, Any]) -> Config:
     for repo in g.repos:
         if repo.count("/") != 1:
             raise ConfigError(f"github.repos entry {repo!r} must look like owner/name")
-    if not 1 <= cfg.port <= 65535:
-        raise ConfigError("dashboard.port must be between 1 and 65535")
-    if cfg.refresh_seconds < 2:
-        raise ConfigError("dashboard.refresh_seconds must be 2 or more")
     if g.max_items < 1:
         raise ConfigError("github.max_items must be 1 or more")
+
+    orca = _section(data, "orca")
+    cfg.orca_command = _typed(orca, "command", str, cfg.orca_command, "orca")
+
+    review = _section(data, "review")
+    cfg.claude_command = _typed(review, "claude_command", str, cfg.claude_command, "review")
+    cfg.claude_model = _typed(review, "model", str, cfg.claude_model, "review")
     return cfg
