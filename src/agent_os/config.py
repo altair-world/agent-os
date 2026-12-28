@@ -42,6 +42,8 @@ class Config:
     vault: Path | None = None
     github: GitHubConfig = field(default_factory=GitHubConfig)
     orca_command: str = "orca"
+    claude_command: str = "claude"
+    claude_model: str = ""
 
     @property
     def db_path(self) -> Path:
@@ -131,4 +133,8 @@ def apply_config(cfg: Config, data: dict[str, Any]) -> Config:
 
     orca = _section(data, "orca")
     cfg.orca_command = _typed(orca, "command", str, cfg.orca_command, "orca")
+
+    review = _section(data, "review")
+    cfg.claude_command = _typed(review, "claude_command", str, cfg.claude_command, "review")
+    cfg.claude_model = _typed(review, "model", str, cfg.claude_model, "review")
     return cfg

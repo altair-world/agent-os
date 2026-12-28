@@ -19,6 +19,11 @@ from typing import Any
 from agent_os import orca
 from agent_os.db import utcnow
 
+# Items about a missed prediction carry a link that starts like this. The owner's answer
+# to one is feedback on the shadow review, not a decision to export and predict.
+# ``.invalid`` is reserved, so the link can never lead anywhere.
+SHADOW_LINK = "https://agent-os.invalid/shadow-review/"
+
 
 @dataclass
 class Decision:
@@ -213,7 +218,9 @@ def export(
         for item in orca.items(run, bot["id"]):
             if since and _iso(max(item["updatedAt"], item["lastActivityAt"])) < since:
                 continue
-            found += from_item(*orca.show(run, item["number"]))
+            item, events = orca.show(run, item["number"])
+            if not any(link.startswith(SHADOW_LINK) for link in _links(item)):
+                found += from_item(item, events)
     with conn:
         conn.executemany(
             """INSERT INTO decisions (key, status, asked_at, answered_at, record_json, exported_at)

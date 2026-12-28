@@ -6,8 +6,8 @@ Runs as a pre-commit hook (``scripts/pre-commit``) and in the test suite:
     python -m agent_os.privacy_guard --tracked   # every tracked file
 
 It flags data directories, databases, logs, real config files, canvases and
-JSONL logs outside the synthetic fixtures, plus file contents that carry home
-directory paths or tokens.
+JSONL logs outside the synthetic fixtures, cards and reviews from the
+vault, plus file contents that carry home directory paths or tokens.
 """
 
 from __future__ import annotations
@@ -51,6 +51,8 @@ SECRETS = [
     ("GitHub token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}")),
     ("Anthropic key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}")),
 ]
+# Frontmatter of the cards and reviews agent-os writes into the vault.
+VAULT_NOTE = re.compile(r"\A---\nsource: .*\ncaptured: .*\ntags: \[agent-os\b")
 BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2", ".pdf"}
 
 
@@ -86,6 +88,8 @@ def check_content(path: str, text: str) -> list[Violation]:
         if match.group(1).lower() not in PLACEHOLDER_USERS:
             out.append(Violation(path, f"home directory path {match.group(0)!r}; use ~ instead"))
             break
+    if VAULT_NOTE.match(text):
+        out.append(Violation(path, "card or review from the vault"))
     for label, pattern in SECRETS:
         if pattern.search(text):
             out.append(Violation(path, f"looks like a {label}"))

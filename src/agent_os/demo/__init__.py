@@ -309,6 +309,17 @@ def orca_items() -> list[dict[str, Any]]:
     ]
 
 
+def fake_claude(prompt: str) -> dict[str, Any]:
+    """Stands in for ``claude -p``: agrees with the agent, abstains without a recommendation."""
+    asked = json.loads(prompt[prompt.index("\n{") :])
+    number = next(
+        (o["number"] for o in asked["options"] if o["label"] == asked["agent_recommends"]), None
+    )
+    reason = "The agent recommends it." if number else "Nothing hints at the answer."
+    reply = {"choice": number, "answer": None, "confidence": 0.7, "reason": reason}
+    return {"is_error": False, "result": json.dumps(reply), "modelUsage": {"synthetic-model": {}}}
+
+
 def fake_orca(args: list[str]) -> dict[str, Any]:
     """Stands in for the read commands of ``orca``, with small pages."""
 

@@ -23,3 +23,8 @@ gh_command = "gh"
 [orca]
 # Decisions are read from Orca Items with `<command> bot item list|show`.
 command = "orca"
+
+[review]
+# The nightly shadow review calls `<claude_command> -p` once per decision.
+claude_command = "claude"
+model = ""                       # empty = claude's default

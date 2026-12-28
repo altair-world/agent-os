@@ -8,7 +8,7 @@ import logging
 import sys
 import tempfile
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from getpass import getpass
 from importlib import resources
 from pathlib import Path
@@ -176,6 +176,39 @@ def cmd_wake(cfg: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_review(cfg: Config, args: argparse.Namespace) -> int:
+    """The shadow review (a Dagu job runs it), and the misses for the bot."""
+    from agent_os import boards, orca, review, wake
+
+    try:
+        day = date.fromisoformat(args.date) if args.date else None
+    except ValueError:
+        print(f"error: {args.date!r} is not a date like 2026-12-19", file=sys.stderr)
+        return 2
+    if args.review_command == "mismatches":
+        with open_db(cfg.db_path) as conn:
+            found = review.mismatches(conn, day.isoformat())
+        print(json.dumps(found, indent=2, ensure_ascii=False))
+        return 0
+    vault = boards.get_vault(cfg)
+    if vault is None:
+        print(
+            "error: set [vault] path in config.toml to an existing Obsidian vault", file=sys.stderr
+        )
+        return 2
+    with wake.exclusive(cfg.home, "review"), open_db(cfg.db_path) as conn:
+        ok, line = review.run(
+            conn,
+            cfg,
+            vault,
+            orca.cli_runner(cfg.orca_command),
+            review.claude(cfg.claude_command, cfg.claude_model),
+            day=day,
+        )
+    print(line, file=sys.stdout if ok else sys.stderr)
+    return 0 if ok else 1
+
+
 def cmd_board(cfg: Config, args: argparse.Namespace) -> int:
     from agent_os import boards
     from agent_os.boards import generate
@@ -315,6 +348,13 @@ def build_parser() -> argparse.ArgumentParser:
     w = wsub.add_parser("retry", help="send an undelivered call again")
     w.add_argument("id")
 
+    p = sub.add_parser("review", help="shadow review: predict the owner's decisions, report misses")
+    rsub = p.add_subparsers(dest="review_command", required=True)
+    r = rsub.add_parser("run", help="review every closed day that is still due")
+    r.add_argument("--date", help="only this day, also if it was reviewed before")
+    r = rsub.add_parser("mismatches", help="a day's misses as JSON, for the bot that adds Items")
+    r.add_argument("date")
+
     board = sub.add_parser("board", help="whiteboards (JSON Canvas) in the Obsidian vault")
     bdsub = board.add_subparsers(dest="board_command", required=True)
     b = bdsub.add_parser("sync", help="regenerate boards (all open items and decisions by default)")
@@ -349,6 +389,7 @@ COMMANDS = {
     "decisions": cmd_decisions,
     "watch": cmd_watch,
     "wake": cmd_wake,
+    "review": cmd_review,
     "board": cmd_board,
     "card": cmd_card,
     "demo": cmd_demo,

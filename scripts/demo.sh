@@ -11,6 +11,8 @@ cat > "$demo/home/config.toml" <<TOML
 path = "$demo/vault"
 [orca]
 command = "uv run --quiet python -m agent_os.demo orca"
+[review]
+claude_command = "uv run --quiet --project $PWD python -m agent_os.demo claude"
 [github]
 gh_command = "$demo/gh"
 TOML
@@ -59,3 +61,17 @@ for line in sys.stdin:
 step "Whiteboards and cards"
 agent_os board sync | sed "s|$demo|<demo>|"
 (cd "$demo/vault/agent-os" && ls boards cards)
+
+step "Shadow review of a synthetic day: predict, compare, report, wake the bot"
+echo "http://127.0.0.1:$port/hook" | agent_os wake set shadow
+agent_os review run --date 2026-12-19
+
+step "The same day again: same report, no second call"
+agent_os review run --date 2026-12-19
+
+step "The report, and what the bot turns into an Item"
+cat "$demo/vault/agent-os/reviews/2026-12-19.md"
+agent_os review mismatches 2026-12-19
+
+step "A day without decisions"
+agent_os review run --date 2026-12-18

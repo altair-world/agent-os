@@ -1,0 +1,23 @@
+# agent-os shadow review. scripts/install-dagu.sh copies this into Dagu's DAGs
+# directory and fills in the __PLACEHOLDERS__ (paths on this machine stay out of git).
+description: >-
+  agent-os: predict the day's owner decisions with claude, compare, report misses.
+  A day closes at 23:00. The other hourly runs only catch up on what the Mac slept
+  through or what failed; with nothing due they exit without reading Orca or calling an AI.
+tags: [agent-os]
+schedule: "0 * * * *"
+overlap_policy: skip
+catchup_window: ""
+hist_retention_days: 30
+timeout_sec: 3300
+env:
+  - AGENT_OS_REPO: "__AGENT_OS_REPO__"
+  - AGENT_OS_HOME: "__AGENT_OS_HOME__"
+  - PATH: "__PATH__"
+steps:
+  # Keep the checkout current with merged PRs; a dirty or diverged checkout is left alone.
+  - id: update
+    run: git -C "$AGENT_OS_REPO" pull -q --ff-only || true
+  - id: review
+    run: uv run --quiet --project "$AGENT_OS_REPO" agent-os review run
+    depends: [update]

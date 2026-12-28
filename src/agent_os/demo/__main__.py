@@ -9,7 +9,7 @@ import json
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from agent_os.demo import FakeGh, fake_orca
+from agent_os.demo import FakeGh, fake_claude, fake_orca
 
 
 class Receiver(BaseHTTPRequestHandler):
@@ -31,6 +31,8 @@ if __name__ == "__main__":
         print(json.dumps({"ok": True, "result": fake_orca(args)}))
     elif tool == "gh":
         print(FakeGh(args[0])(args[1:]))
+    elif tool == "claude":
+        print(json.dumps(fake_claude(sys.stdin.read())))
     elif tool == "receiver":
         HTTPServer(("127.0.0.1", int(args[0])), Receiver).serve_forever()
     else:

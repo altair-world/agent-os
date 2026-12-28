@@ -2,7 +2,7 @@
 # Register the agent-os DAGs with the local Dagu.
 #
 # Copies dags/*.yaml into Dagu's DAGs directory (from `dagu config`), filling in
-# this checkout's path, the data directory and a PATH that finds uv and gh,
+# this checkout's path, the data directory and a PATH that finds the tools they call,
 # then validates each DAG. The rendered files hold paths on this machine, so they
 # live in Dagu's directory, never in the repository.
 #
@@ -28,10 +28,11 @@ fi
 
 home="${AGENT_OS_HOME:-$HOME/.agent-os}"
 path=""
-for tool in uv gh; do
+# claude may need gcloud to refresh its sign-in; most setups do not have it.
+for tool in uv gh orca claude gcloud; do
   bin="$(command -v "$tool" 2>/dev/null || true)"
   if [ -z "$bin" ]; then
-    echo "warning: $tool not found on PATH; the DAGs need it" >&2
+    [ "$tool" = gcloud ] || echo "warning: $tool not found on PATH; the DAGs need it" >&2
     continue
   fi
   case ":$path:" in *":$(dirname "$bin"):"*) ;; *) path="${path:+$path:}$(dirname "$bin")" ;; esac
@@ -53,6 +54,6 @@ cat <<MSG
 Dagu runs scheduled DAGs only while its scheduler is running.
   Start it now and at every login:   brew services start dagu
   Or run it in a terminal:           dagu start-all
-  Run a check once by hand:          dagu start agent-os-github-watch
+  Run a job once by hand:            dagu start agent-os-github-watch
   Web UI with run history:           http://127.0.0.1:8080/  (Dagu binds to 127.0.0.1 by default)
 MSG

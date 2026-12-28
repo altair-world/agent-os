@@ -10,7 +10,7 @@ the same call with the same id:
 - ``delivered``  the webhook answered 2xx
 - ``failed``     not accepted; the next run tries again
 - ``unconfirmed``  sent, but no answer came. The bot may be awake, so this is not repeated
-  unless asked (``agent-os wake retry``)
+  unless asked (``agent-os wake retry``) or the receiver recognises repeats
 
 Webhook URLs carry their own key, so they live in ``<home>/webhooks.json``
 (mode 600) and never appear in output.
@@ -34,7 +34,7 @@ from urllib.parse import urlsplit
 
 from agent_os.db import utcnow
 
-HOOKS = ("github",)
+HOOKS = ("github", "shadow")
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 Sender = Callable[[str, dict[str, Any]], tuple[str, str]]
 
@@ -66,9 +66,9 @@ def set_url(home: Path, hook: str, url: str | None) -> None:
 
 
 @contextmanager
-def exclusive(home: Path) -> Iterator[None]:
-    """One sending run at a time; a second one waits for the first."""
-    with open(home / "wake.lock", "w") as f:
+def exclusive(home: Path, name: str = "wake") -> Iterator[None]:
+    """One run at a time (of sending, by default); a second one waits for the first."""
+    with open(home / f"{name}.lock", "w") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         yield
 
@@ -149,10 +149,15 @@ def _mark(conn: sqlite3.Connection, call: str, status: str, error: str = "") -> 
 
 
 def deliver(
-    conn: sqlite3.Connection, home: Path, hook: str, send: Sender = post
+    conn: sqlite3.Connection,
+    home: Path,
+    hook: str,
+    send: Sender = post,
+    resend_unconfirmed: bool = False,
 ) -> tuple[int, list[str]]:
     """Send every waiting call of a hook. Returns how many arrived, and the errors.
 
+    ``resend_unconfirmed`` is for receivers that recognise a repeated call.
     Call it inside ``exclusive``: a row that is ``sending`` then belongs to a dead run.
     """
     with conn:
@@ -163,8 +168,9 @@ def deliver(
         )
     rows = conn.execute(
         """SELECT id, body_json FROM outbox
-           WHERE hook = ? AND status IN ('queued', 'failed') ORDER BY created_at, id""",
-        (hook,),
+           WHERE hook = ? AND (status IN ('queued', 'failed') OR (? AND status = 'unconfirmed'))
+           ORDER BY created_at, id""",
+        (hook, resend_unconfirmed),
     ).fetchall()
     url = urls(home).get(hook)
     delivered, errors = 0, []

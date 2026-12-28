@@ -163,6 +163,32 @@ MIGRATIONS: list[tuple[int, str]] = [
             SELECT dedupe_key FROM events WHERE dedupe_key IS NOT NULL;
         """,
     ),
+    (
+        6,
+        """
+        -- Nightly shadow review; see agent_os.review.
+        CREATE TABLE shadow_days (
+            day       TEXT PRIMARY KEY,
+            scheduled INTEGER NOT NULL,  -- 0: only asked for by hand
+            read_at   TEXT NOT NULL,
+            reported  INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE shadow_predictions (
+            key             TEXT PRIMARY KEY,
+            ref             TEXT NOT NULL,
+            day             TEXT NOT NULL,
+            record_json     TEXT NOT NULL,  -- the decision as it was read that day
+            status          TEXT NOT NULL CHECK (status IN ('pending', 'failed', 'abstained',
+                            'unscored', 'match', 'mismatch')),
+            prediction_json TEXT,
+            model           TEXT,
+            error           TEXT,
+            bad_replies     INTEGER NOT NULL DEFAULT 0,
+            tried_at        TEXT
+        );
+        CREATE INDEX shadow_predictions_day ON shadow_predictions(day);
+        """,
+    ),
 ]
 
 
