@@ -42,6 +42,12 @@ def test_export_reads_every_page_and_only_reads(conn):
     }
 
 
+def test_bots_on_a_paired_server_are_left_out(conn):
+    assert {d.bot for d in decisions.export(conn, fake_orca)} == {"Builder"}
+    with pytest.raises(orca.OrcaError, match="no bot named Paired on this computer"):
+        decisions.export(conn, fake_orca, bots=["Paired"])
+
+
 def test_two_part_question(conn):
     found = by_ref(decisions.export(conn, fake_orca))
     assert found["item-22-e2202"].picks == ["Today"]
