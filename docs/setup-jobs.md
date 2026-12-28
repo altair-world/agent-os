@@ -17,7 +17,9 @@ done
 
 Remove: `rm ~/.claude/skills/<skill> ~/.agents/skills/<skill>`.
 
-## 2. The Orca automation
+## 2. The Orca automations
+
+### GitHub changes
 
 Pick the bot that should ask you about pull requests (`orca bot list`), and create its automation from this checkout:
 
@@ -35,12 +37,32 @@ pbpaste | agent-os wake set github
 
 Remove: `agent-os wake unset github`, then `orca automations list` and `orca automations remove <id>`.
 
+### Shadow review
+
+The bot that raises missed predictions needs the `agent-os` command (`uv tool install --editable .` in the lasting clone). It can be the same bot or another one:
+
+```sh
+orca automations create --name "agent-os: shadow review" --bot "<bot>" --runs-in new \
+  --on 'webhook.call where="body.source = agent-os" where="body.hook = shadow"' \
+  --prompt "$(cat automations/shadow-review.md)"
+pbpaste | agent-os wake set shadow      # after Copy URL on this automation's card
+```
+
+Remove: `agent-os wake unset shadow`, then `orca automations remove <id>`.
+
+The review also needs `[vault] path` in `~/.agent-os/config.toml`, the Orca app running at night, and a signed-in `claude`. Check that one before you switch the job on, because an expired sign-in fails every prediction:
+
+```sh
+echo 'Say hi.' | claude -p --tools "" --safe-mode
+```
+
 ## 3. Dagu
 
 ```sh
 brew install dagu
 AGENT_OS_REPO=~/path/to/a/lasting/clone scripts/install-dagu.sh   # copies the jobs, starts nothing
 dagu start agent-os-github-watch                                  # one run by hand
+dagu start agent-os-shadow-review                                 # reviews the last closed day
 brew services start dagu                                          # schedules on, now and at every login
 ```
 
@@ -53,6 +75,10 @@ Stop the schedules: `brew services stop dagu`. Remove the jobs: `scripts/install
 No job runs while the Mac is asleep, and Dagu does not make up for missed checks. The first check after it wakes compares with the last one that worked, so changes are found late but not lost. If something changed and changed back in between, you will not hear about it.
 
 A check that is running when the Mac goes to sleep pauses with it. Its time limits (60 seconds per `gh` call, 5 minutes per job) pause too, so its run can look hours long in Dagu. A failed or timed-out read changes nothing in the local record.
+
+The shadow review makes up for missed nights. Its job is scheduled every hour: the 23:00 run reviews the day, and the others exit at once unless a day is still due or something failed. If the Mac slept from Friday to Monday, the first run on Monday reviews the days in between, each with its own report. A rule you add before that run also counts for those earlier days.
+
+To have the review done at night, keep the Mac awake and on power around 23:00. agent-os does not change power settings.
 
 ## When a wake does not arrive
 
@@ -69,4 +95,6 @@ agent-os wake retry <id>      # send one again
 | `failed` | not accepted: offline, webhook removed, server error | sends the same call again |
 | `unconfirmed` | sent, but no answer came back, so the bot may be awake | leaves it; retry it yourself if no run shows up in `orca automations runs` |
 
-The call holds only the kind of change, the PR reference and its link. It has no titles, check names or logs, because it passes through Orca's webhook service.
+A call about missed predictions is repeated also when it is `unconfirmed`, because the bot looks for an existing Item before it adds one.
+
+A GitHub call holds only the kind of change, the PR reference and its link. It has no titles, check names or logs, because it passes through Orca's webhook service. A shadow review call holds the date and the ids of the misses.

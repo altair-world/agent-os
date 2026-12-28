@@ -4,6 +4,7 @@ Local jobs and records for a solo builder who runs many coding agents in [Orca](
 
 - checks your GitHub PRs and their CI with a script, and wakes an Orca bot once when something needs you;
 - exports your decisions from Orca Items into a local record;
+- predicts your decisions every night with a local AI that has not seen your answers, and reports where it was wrong;
 - draws a whiteboard per PR and per decision, and knowledge cards, in your Obsidian vault.
 
 Everything runs on your machine, and the data stays there.
@@ -36,6 +37,7 @@ scripts/demo.sh
 - `[github]`: `include_authored`, `include_review_requested`, and `repos` / `orgs` to narrow the watch set (empty = every repo the account can see).
 - `[vault] path`: your Obsidian vault. Empty means no boards.
 - `[orca] command`: the Orca CLI, if it is not `orca` on `PATH`.
+- `[review]`: `claude_command` and `model` for the shadow review.
 
 ## Decisions
 
@@ -63,6 +65,24 @@ The export needs the Orca app running. It covers the bots on this computer, not 
 Other changes, such as new commits or CI passing again, are recorded and drawn on the PR's board without waking anybody.
 
 Setup, removal and troubleshooting: [`docs/setup-jobs.md`](docs/setup-jobs.md).
+
+## Shadow review
+
+Every night at 23:00 a Dagu job runs `agent-os review run`. It reads the day's decisions from Orca and has `claude -p` predict each one on its own. Then a script compares the predictions with your answers.
+
+- **What the AI sees:** the question, its context, the options and the agent's recommendation, as they stood when the question was asked, plus your rules. Your answer, later comments and later titles are not passed to it. It runs without tools, memory, settings or MCP servers, in an empty folder, so it cannot look them up.
+- **What you get:** `<vault>/agent-os/reviews/<date>.md`, with each prediction next to your answer. It also counts how often you followed the agent's recommendation, because an AI that only repeats the recommendation would match that often. A day without decisions has no report.
+- **Misses:** the job wakes one Orca bot, which adds one Item per miss and asks whether there is a rule to learn. These Items are left out of the decision export, so they are never predicted themselves.
+- **Rules:** `<vault>/agent-os/reviews/rules.md`, plain text about how you decide. You write it; agent-os only reads it.
+- **Not compared:** the AI may abstain. A decision you answered in your own words, or one without options, is shown side by side but not scored.
+
+The review only predicts and reports. It never acts on a decision.
+
+If something fails, the report says so, the Dagu run fails, and the next hourly run finishes the rest: unread days, failed AI calls (for 7 days; an unusable reply is tried 3 times) and undelivered misses. Nothing is predicted, reported or raised twice. To run a day by hand:
+
+```sh
+agent-os review run --date 2026-12-19
+```
 
 ## Skills
 
@@ -98,7 +118,7 @@ Agents follow [`skills/whiteboard-first/SKILL.md`](skills/whiteboard-first/SKILL
 
 ## Architecture
 
-![agent-os architecture: agents ask for decisions on Orca Items and you answer there; agent-os checks your GitHub PRs on a schedule and wakes an Orca bot when one needs you, reads your answers into a local database, and draws whiteboards and cards into your Obsidian vault.](docs/architecture.svg)
+![agent-os architecture: agents ask for decisions on Orca Items and you answer there; agent-os checks your GitHub PRs on a schedule and wakes an Orca bot when one needs you, reads your answers into a local database, has an AI predict your decisions every night and reports the misses, and draws whiteboards and cards into your Obsidian vault.](docs/architecture.svg)
 
 Every work item has one status from a shared vocabulary: `failed`, `needs_you`, `running`, `waiting`. The adapter decides the mapping. For a PR: failing CI on your PR is `failed`; a review request, a merge conflict, requested changes or an approved green PR is `needs_you`; running checks is `running`; anything else is `waiting`.
 
@@ -118,9 +138,11 @@ The repository is public; your data is not. The database, logs, config and anyth
 
 `.gitignore` excludes runtime files.
 
-Webhook URLs carry a key, so they are kept in `~/.agent-os/webhooks.json` (mode 600) and never printed. A webhook call holds the PR reference, its link and the kind of change, but no titles or check names.
+Webhook URLs carry a key, so they are kept in `~/.agent-os/webhooks.json` (mode 600) and never printed. A webhook call holds the PR reference, its link and the kind of change, but no titles or check names. A call about missed predictions holds the date and ids.
 
-`python -m agent_os.privacy_guard` refuses commits that stage a database, data directory, log, real config, webhook file, canvas or JSONL log, or a file with a home-directory path or token. It runs from `scripts/install-hooks.sh`, `.pre-commit-config.yaml`, the test suite and CI.
+The shadow review sends your questions, their context and your rules to the AI provider behind your `claude` command. Your answers are not sent.
+
+`python -m agent_os.privacy_guard` refuses commits that stage a database, data directory, log, real config, webhook file, canvas, card, review or JSONL log, or a file with a home-directory path or token. It runs from `scripts/install-hooks.sh`, `.pre-commit-config.yaml`, the test suite and CI.
 
 ## Development
 
