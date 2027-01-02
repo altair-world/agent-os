@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from agent_os.orca import OrcaError
@@ -345,3 +345,28 @@ def fake_orca(args: list[str]) -> dict[str, Any]:
         more = {"nextCursor": page[-1]["id"]} if start + 3 < len(ids) else {}
         return {"item": found["item"], "events": page, **more}
     raise ValueError(f"the synthetic orca does not know {args}")
+
+
+class FakeAutomations:
+    """Stands in for ``orca automations run|runs``. A run works until ``end`` is called."""
+
+    def __init__(self, runs: list[dict[str, Any]] | None = None) -> None:
+        self.runs = runs if runs is not None else []
+        self.now: datetime | None = None
+        self.blocked = False
+
+    def __call__(self, args: list[str]) -> dict[str, Any]:
+        if args[:2] == ["automations", "runs"]:
+            return {"runs": self.runs}
+        if args[:2] == ["automations", "run"]:
+            at = self.now or datetime.now(UTC)
+            run = {"id": f"run-{len(self.runs) + 1}", "automationId": args[2], "status": "pending"}
+            run["chatSessionId"] = f"chat-{len(self.runs) + 1}"
+            self.runs.insert(0, {**run, "createdAt": int(at.timestamp() * 1000)})
+            return {"run": self.runs[0]}
+        if args[:2] == ["agent", "show"]:
+            return {"places": [{"state": "blocked" if self.blocked else "working"}]}
+        return fake_orca(args)
+
+    def end(self, status: str = "completed") -> None:
+        self.runs[0]["status"] = status

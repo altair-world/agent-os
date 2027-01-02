@@ -2,7 +2,7 @@
 
 Nothing here runs by itself after a checkout or a merge. Each step is yours to run, and each has a removal command.
 
-[Dagu](https://dagu.sh) runs the scripts and keeps their history. When a script finds something, it calls the webhook of an Orca automation, and that wakes one bot. The bot then asks you on an Orca Item.
+[Dagu](https://dagu.sh) runs the scripts and keeps their history. When a script finds something, it starts an Orca automation with `orca automations run`. That wakes one bot, which reads what is waiting with `agent-os changes take` and asks you on an Orca Item.
 
 ## 1. Skills
 
@@ -19,36 +19,29 @@ Remove: `rm ~/.claude/skills/<skill> ~/.agents/skills/<skill>`.
 
 ## 2. The Orca automations
 
-### GitHub changes
-
-Pick the bot that should ask you about pull requests (`orca bot list`), and create its automation from this checkout:
+The bot needs the `agent-os` command (`uv tool install --editable .` in the lasting clone). Pick the bot that should ask you (`orca bot list`), and create both automations from this checkout. They can use different bots.
 
 ```sh
+never='0 4 29 2 *'
 orca automations create --name "agent-os: GitHub changes" --bot "<bot>" --runs-in new \
-  --on 'webhook.call where="body.source = agent-os" where="body.hook = github"' \
-  --prompt "$(cat automations/github-changes.md)"
-```
-
-Then copy the address with **Copy URL** on the automation's card in Orca, and save it. The URL contains its own key, so it goes from the clipboard straight into `~/.agent-os/webhooks.json` (mode 600), not onto the command line:
-
-```sh
-pbpaste | agent-os wake set github
-```
-
-Remove: `agent-os wake unset github`, then `orca automations list` and `orca automations remove <id>`.
-
-### Shadow review
-
-The bot that raises missed predictions needs the `agent-os` command (`uv tool install --editable .` in the lasting clone). It can be the same bot or another one:
-
-```sh
+  --trigger "$never" --disabled --prompt "$(cat automations/github-changes.md)"
 orca automations create --name "agent-os: shadow review" --bot "<bot>" --runs-in new \
-  --on 'webhook.call where="body.source = agent-os" where="body.hook = shadow"' \
-  --prompt "$(cat automations/shadow-review.md)"
-pbpaste | agent-os wake set shadow      # after Copy URL on this automation's card
+  --trigger "$never" --disabled --prompt "$(cat automations/shadow-review.md)"
 ```
 
-Remove: `agent-os wake unset shadow`, then `orca automations remove <id>`.
+The bot must be allowed to run `agent-os`, `gh` and `orca` without asking you. Otherwise each run stops at its first command until you approve it in the bot's chat.
+
+Orca does not accept an automation without a trigger, so these have a schedule that is switched off. `orca automations run` starts a disabled automation all the same. Leave them disabled; the jobs decide when they run.
+
+Put the two ids into `~/.agent-os/config.toml`. They are not secret:
+
+```toml
+[orca.automations]
+github = "<id>"
+shadow = "<id>"
+```
+
+Remove: delete those lines, then `orca automations remove <id>`. To change an existing automation instead, use `orca automations edit <id> --on none --trigger "$never" --disabled --prompt "$(cat automations/<file>.md)"`.
 
 The review also needs `[vault] path` in `~/.agent-os/config.toml`, the Orca app running at night, and a signed-in `claude`. Check that one before you switch the job on, because an expired sign-in fails every prediction:
 
@@ -82,21 +75,22 @@ Start Dagu with `brew services`, not in a terminal: its scheduler can stop itsel
 
 To have the review done at night, keep the Mac awake and on power around 23:00. agent-os does not change power settings.
 
-## When a wake does not arrive
+## When the bot does not handle something
 
-The Dagu run fails with the reason, and the call stays in the local record:
+Changes wait in the local database until the bot marks them done, so nothing is lost when Orca is closed or a run dies.
 
 ```sh
-agent-os wake list            # the last 50 calls and how they went
-agent-os wake retry <id>      # send one again
+agent-os changes list                # waiting, taken by a run, or done
+orca automations runs --id <id>      # what the bot's runs did
 ```
 
-| Status | Meaning | Next check |
+| The job says | Meaning | What happens next |
 | --- | --- | --- |
-| `delivered` | Orca accepted the call | nothing |
-| `failed` | not accepted: offline, webhook removed, server error | sends the same call again |
-| `unconfirmed` | sent, but no answer came back, so the bot may be awake | leaves it; retry it yourself if no run shows up in `orca automations runs` |
+| `no change, nobody woken` or `nothing due` | nothing waits | nothing |
+| `bot started for N change(s)` | Orca accepted the run | the bot reads them |
+| `the bot is still working` | a run is not over | no second run; after 2 hours it counts as dead |
+| `the bot needs your approval or answer` (fails) | the run stands still until you answer in the bot's chat | no second run, however long it takes |
+| `not handled by the last N run(s)` (fails) | the runs ended, but the changes are still open | another run after 8, 16, 32 minutes and so on, at most 6 hours apart |
+| `orca automations ...` with an error (fails) | Orca is closed or refused | the next check tries again |
 
-A call about missed predictions is repeated also when it is `unconfirmed`, because the bot looks for an existing Item before it adds one.
-
-A GitHub call holds only the kind of change, the PR reference and its link. It has no titles, check names or logs, because it passes through Orca's webhook service. A shadow review call holds the date and the ids of the misses.
+A change goes to one run at a time. If a run dies halfway, the changes it did not mark go to the next run, which looks for an existing Item before it adds one. To close a change yourself, run `agent-os changes done <id>`.

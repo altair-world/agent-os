@@ -2,7 +2,7 @@
 # directory and fills in the __PLACEHOLDERS__ (paths on this machine stay out of git).
 description: >-
   agent-os: compare open PRs and their CI with the last check. No change: no AI call.
-  A new CI failure, review request, conflict or change request wakes an Orca bot once.
+  A new CI failure, review request, conflict or change request starts an Orca bot, unless it is still working.
 tags: [agent-os]
 schedule: "*/10 * * * *"
 overlap_policy: skip

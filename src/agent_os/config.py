@@ -42,6 +42,8 @@ class Config:
     vault: Path | None = None
     github: GitHubConfig = field(default_factory=GitHubConfig)
     orca_command: str = "orca"
+    # Queue name -> id of the Orca automation that handles it.
+    automations: dict[str, str] = field(default_factory=dict)
     claude_command: str = "claude"
     claude_model: str = ""
 
@@ -133,6 +135,11 @@ def apply_config(cfg: Config, data: dict[str, Any]) -> Config:
 
     orca = _section(data, "orca")
     cfg.orca_command = _typed(orca, "command", str, cfg.orca_command, "orca")
+
+    automations = _section(orca, "automations")
+    for queue in automations:
+        if automation := _typed(automations, queue, str, "", "orca.automations"):
+            cfg.automations[queue] = automation
 
     review = _section(data, "review")
     cfg.claude_command = _typed(review, "claude_command", str, cfg.claude_command, "review")

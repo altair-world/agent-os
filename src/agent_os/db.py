@@ -189,6 +189,28 @@ MIGRATIONS: list[tuple[int, str]] = [
         CREATE INDEX shadow_predictions_day ON shadow_predictions(day);
         """,
     ),
+    (
+        7,
+        """
+        -- What waits for a bot; see agent_os.wake. ``outbox`` and ``outbox_keys`` are no
+        -- longer read or written. Only keys that were handled move over: the next check
+        -- finds the others again in ``events`` and ``shadow_predictions``.
+        CREATE TABLE changes (
+            id        INTEGER PRIMARY KEY,
+            key       TEXT NOT NULL UNIQUE,
+            queue     TEXT NOT NULL,
+            body_json TEXT NOT NULL,
+            found_at  TEXT NOT NULL,
+            taken_at  TEXT,
+            done_at   TEXT
+        );
+        INSERT INTO changes (key, queue, body_json, found_at, done_at)
+            SELECT k.key, coalesce(o.hook, 'github'), '{}', t.now, t.now
+            FROM outbox_keys k LEFT JOIN outbox o ON o.id = k.outbox_id,
+                 (SELECT strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now') AS now) t
+            WHERE k.outbox_id IS NULL OR o.status = 'delivered';
+        """,
+    ),
 ]
 
 

@@ -23,6 +23,7 @@ def test_example_config_parses(tmp_path):
     (tmp_path / "config.toml").write_text(example_config_text())
     cfg = load_config(tmp_path)
     assert cfg.github.max_items == 200
+    assert cfg.automations == {}
 
 
 def test_watch_set_configurable(tmp_path):
@@ -36,6 +37,12 @@ def test_watch_set_configurable(tmp_path):
     assert cfg.github.include_review_requested is False
 
 
+def test_automation_ids(tmp_path):
+    (tmp_path / "config.toml").write_text('[orca.automations]\ngithub = "a-1"\nshadow = ""\n')
+    cfg = load_config(tmp_path)
+    assert cfg.automations == {"github": "a-1"} and cfg.orca_command == "orca"
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -43,6 +50,7 @@ def test_watch_set_configurable(tmp_path):
         '[github]\nmax_items = "many"\n',
         "[github]\nmax_items = 0\n",
         '[general]\ntimezone = "PST"\n',
+        "[orca.automations]\ngithub = 5\n",
         "[github\n",
     ],
 )

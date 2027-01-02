@@ -3,13 +3,13 @@
 A day runs from 23:00 to 23:00 local time. For every decision the owner made in
 that window, ``claude -p`` predicts the answer from what was on the table when
 the question was asked. The answer and anything said later are never passed to
-it. Then this module compares the two, writes a report into the vault and calls
-an Orca webhook so that a bot raises the misses as Items.
+it. Then this module compares the two, writes a report into the vault and starts
+an Orca bot that raises the misses as Items.
 
 It predicts and reports. It never acts on a decision and never writes the rules.
 
 Every step is stored before the next one starts, so a run that is cut short (the
-Mac sleeps, claude fails, the webhook is down) is finished by a later run:
+Mac sleeps, claude fails, Orca is closed) is finished by a later run:
 
 - ``shadow_days``         days whose decisions were read from Orca
 - ``shadow_predictions``  one row per decision, with the answer as it was read
@@ -40,7 +40,7 @@ from agent_os.decisions import Decision
 
 log = logging.getLogger("agent_os.review")
 
-HOOK = "shadow"
+QUEUE = "shadow"
 CLOSES = time(23)
 CALL_SECONDS = 180
 MAX_BAD_REPLIES = 3
@@ -371,60 +371,39 @@ def write_reports(conn: sqlite3.Connection, vault: Vault, day: date | None) -> l
 # --- mismatches ---------------------------------------------------------------
 
 
-def mismatches(conn: sqlite3.Connection, day: str) -> list[dict[str, Any]]:
-    """What the bot needs to add one Item per miss."""
-    out = []
-    for row in _rows(conn, day):
-        if row["status"] != "mismatch":
-            continue
-        d = Decision(**json.loads(row["record_json"]))
+def queue_mismatches(conn: sqlite3.Connection, now: datetime) -> None:
+    """Queue every miss, with what the bot needs to add an Item for it."""
+    misses = []
+    for row in conn.execute(
+        "SELECT * FROM shadow_predictions WHERE status = 'mismatch' ORDER BY day, key"
+    ):
+        d, day = Decision(**json.loads(row["record_json"])), row["day"]
         reason = _line(json.loads(row["prediction_json"])["reason"])
-        out.append(
-            {
-                "id": d.ref,
-                "link": decisions.SHADOW_LINK + d.ref,
-                "title": f"Shadow review {day}: Item {d.item} went the other way",
-                "comment": f"Question: {_line(d.question)}\n\nYou: {_line(d.answer)}\n\n"
-                f"Predicted: {_predicted(row)}. {reason}\n\n"
-                f"The decision stands. The full report is agent-os/reviews/{day}.md in the vault.",
-                "ask": "Should the reviewer learn a rule from this miss?",
-                "options": [
-                    "No, a one-off | the rules stay as they are",
-                    f"Yes | you add the rule to agent-os/{RULES} in the vault",
-                ],
-            }
-        )
-    return out
-
-
-def raise_mismatches(
-    conn: sqlite3.Connection, cfg: Config, send: wake.Sender
-) -> tuple[int, list[str]]:
-    """Wake the bot once per day that has misses it was not told about yet."""
-    rows = conn.execute(
-        """SELECT p.day, p.ref FROM shadow_predictions p
-           LEFT JOIN outbox_keys k ON k.key = 'shadow:' || p.ref
-           WHERE p.status = 'mismatch' AND k.key IS NULL ORDER BY p.day, p.key"""
-    ).fetchall()
-    if rows and HOOK not in wake.urls(cfg.home):
-        return 0, [f"{len(rows)} mismatch(es) waiting; run `agent-os wake set {HOOK}` first"]
-    for day in dict.fromkeys(r["day"] for r in rows):
-        changes = [{"key": f"shadow:{r['ref']}", "id": r["ref"]} for r in rows if r["day"] == day]
-        wake.enqueue(conn, HOOK, changes, date=day)
-    # The bot looks for an existing Item first, so repeating an unanswered call is safe.
-    return wake.deliver(conn, cfg.home, HOOK, send, resend_unconfirmed=True)
+        body = {
+            "link": decisions.SHADOW_LINK + d.ref,
+            "title": f"Shadow review {day}: Item {d.item} went the other way",
+            "comment": f"Question: {_line(d.question)}\n\nYou: {_line(d.answer)}\n\n"
+            f"Predicted: {_predicted(row)}. {reason}\n\n"
+            f"The decision stands. The full report is agent-os/reviews/{day}.md in the vault.",
+            "ask": "Should the reviewer learn a rule from this miss?",
+            "options": [
+                "No, a one-off | the rules stay as they are",
+                f"Yes | you add the rule to agent-os/{RULES} in the vault",
+            ],
+        }
+        misses.append((f"shadow:{d.ref}", body))
+    wake.add(conn, QUEUE, misses, now)
 
 
 def run(
     conn: sqlite3.Connection,
     cfg: Config,
     vault: Vault,
-    read: orca.Runner,
+    run_orca: orca.Runner,
     predict: Predictor,
     *,
     day: date | None = None,
     now: datetime | None = None,
-    send: wake.Sender = wake.post,
 ) -> tuple[bool, str]:
     """Do whatever is due, or one given day again. Returns success and a line for the history."""
     now = now or datetime.now(UTC)
@@ -435,23 +414,25 @@ def run(
     days = [day] if day else due_days(conn, latest)
     if days:
         try:
-            read_days(conn, read, days, cfg.timezone, scheduled=day is None, now=now)
+            read_days(conn, run_orca, days, cfg.timezone, scheduled=day is None, now=now)
         except orca.OrcaError as exc:  # the days stay due; earlier ones can still be finished
             errors.append(str(exc))
             days = []
     errors += predict_waiting(conn, predict, vault.read_text(RULES) or "", day, now)
     reports = write_reports(conn, vault, day)
+    queue_mismatches(conn, now)
     with wake.exclusive(cfg.home):
-        woken, failed = raise_mismatches(conn, cfg, send)
-    errors += failed
+        woken, note = wake.start(conn, cfg.automations, QUEUE, run_orca, now)
+    if not woken:
+        errors.append(note)
     parts = []
     for d in days:
         counts = Counter(r["status"] for r in _rows(conn, d.isoformat()))
         found = ", ".join(f"{n} {status}" for status, n in sorted(counts.items()))
         parts.append(f"{d}: {found or 'no decisions'}")
     parts += [f"wrote {rel}" for rel in reports]
-    if woken:
-        parts.append(f"bot woken {woken} time(s)")
+    if woken and note:
+        parts.append(note)
     if errors:
         parts.append("error: " + "; ".join(errors))
     line = "review: " + ("; ".join(parts) or "nothing due")

@@ -24,6 +24,11 @@ gh_command = "gh"
 # Decisions are read from Orca Items with `<command> bot item list|show`.
 command = "orca"
 
+[orca.automations]
+# The Orca automations that the jobs start when something waits (`orca automations list`).
+github = ""                      # id of the one for GitHub changes
+shadow = ""                      # id of the one for missed predictions
+
 [review]
 # The nightly shadow review calls `<claude_command> -p` once per decision.
 claude_command = "claude"

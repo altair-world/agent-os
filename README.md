@@ -2,7 +2,7 @@
 
 Local jobs and records for a solo builder who runs many coding agents in [Orca](https://www.onorca.dev/). Orca is the one overview and the one inbox: agents ask for decisions on Orca Items, and you answer there. agent-os does what Orca does not:
 
-- checks your GitHub PRs and their CI with a script, and wakes an Orca bot once when something needs you;
+- checks your GitHub PRs and their CI with a script, and wakes an Orca bot when something needs you;
 - exports your decisions from Orca Items into a local record;
 - predicts your decisions every night with a local AI that has not seen your answers, and reports where it was wrong;
 - draws a whiteboard per PR and per decision, and knowledge cards, in your Obsidian vault.
@@ -37,11 +37,12 @@ scripts/demo.sh
 - `[github]`: `include_authored`, `include_review_requested`, and `repos` / `orgs` to narrow the watch set (empty = every repo the account can see).
 - `[vault] path`: your Obsidian vault. Empty means no boards.
 - `[orca] command`: the Orca CLI, if it is not `orca` on `PATH`.
+- `[orca.automations]`: the ids of the two automations that the jobs start.
 - `[review]`: `claude_command` and `model` for the shadow review.
 
 ## Decisions
 
-A bot asks on an Item with `orca bot item set <n> --status needs-you --ask ...`, and you answer in Orca. agent-os reads those Items with `orca bot list`, `orca bot item list` and `orca bot item show`. It never writes to Orca.
+A bot asks on an Item with `orca bot item set <n> --status needs-you --ask ...`, and you answer in Orca. agent-os reads those Items with `orca bot list`, `orca bot item list` and `orca bot item show`. It never writes to your Items.
 
 ```sh
 agent-os decisions export                       # every bot; JSON Lines on stdout
@@ -58,9 +59,10 @@ The export needs the Orca app running. It covers the bots on this computer, not 
 `agent-os watch github` is one check: it compares your open PRs and their CI with the last check, and exits. [Dagu](https://dagu.sh) runs it every 10 minutes and keeps the history, failures included.
 
 - **Nothing changed:** the check ends there. It makes no AI call and wakes nobody.
-- **Something needs you:** CI failing on your PR, a review request, a merge conflict, or requested changes. The check calls the webhook of an Orca automation, which wakes one bot once, however many changes the check found. The bot looks at the PR and asks you on an Item.
-- **The same change again:** nothing is sent. Every change has a key, such as the PR, the kind and the commit, and a key is sent once.
-- **The webhook did not take it:** the failure is recorded, the Dagu run fails, and the next check sends the same call again. If the call went out but no answer came back, it is kept as `unconfirmed` and not repeated, because the bot may already be awake.
+- **Something needs you:** CI failing on your PR, a review request, a merge conflict, or requested changes. The change is queued in the local database, and the check starts an Orca automation. The bot reads the queue with `agent-os changes take github`, looks at each PR, asks you on an Item, and marks the change with `agent-os changes done <id>`.
+- **The same change again:** nothing happens. Every change has a key, such as the PR, the kind and the commit, and a key is queued once. A change that is over before the bot gets to it is closed.
+- **The bot is still working:** no second run is started. New changes wait for it.
+- **Orca is closed, or the run died:** the changes stay queued and a later check starts the bot again. Repeated runs that handle nothing are spaced further and further apart, and the Dagu run fails so that you can see it.
 
 Other changes, such as new commits or CI passing again, are recorded and drawn on the PR's board without waking anybody.
 
@@ -72,13 +74,13 @@ Every night at 23:00 a Dagu job runs `agent-os review run`. It reads the day's d
 
 - **What the AI sees:** the question, its context, the options and the agent's recommendation, as they stood when the question was asked, plus your rules. Your answer, later comments and later titles are not passed to it. It runs without tools, memory, settings or MCP servers, in an empty folder, so it cannot look them up.
 - **What you get:** `<vault>/agent-os/reviews/<date>.md`, with each prediction next to your answer. It also counts how often you followed the agent's recommendation, because an AI that only repeats the recommendation would match that often. A day without decisions has no report.
-- **Misses:** the job wakes one Orca bot, which adds one Item per miss and asks whether there is a rule to learn. These Items are left out of the decision export, so they are never predicted themselves.
+- **Misses:** the job starts one Orca bot, which adds one Item per miss and asks whether there is a rule to learn. These Items are left out of the decision export, so they are never predicted themselves.
 - **Rules:** `<vault>/agent-os/reviews/rules.md`, plain text about how you decide. You write it; agent-os only reads it.
 - **Not compared:** the AI may abstain. A decision you answered in your own words, or one without options, is shown side by side but not scored.
 
 The review only predicts and reports. It never acts on a decision.
 
-If something fails, the report says so, the Dagu run fails, and the next hourly run finishes the rest: unread days, failed AI calls (for 7 days; an unusable reply is tried 3 times) and undelivered misses. Nothing is predicted, reported or raised twice. To run a day by hand:
+If something fails, the report says so, the Dagu run fails, and the next hourly run finishes the rest: unread days, failed AI calls (for 7 days; an unusable reply is tried 3 times) and misses the bot has not raised yet. Nothing is predicted, reported or raised twice. To run a day by hand:
 
 ```sh
 agent-os review run --date 2026-12-19
@@ -138,11 +140,11 @@ The repository is public; your data is not. The database, logs, config and anyth
 
 `.gitignore` excludes runtime files.
 
-Webhook URLs carry a key, so they are kept in `~/.agent-os/webhooks.json` (mode 600) and never printed. A webhook call holds the PR reference, its link and the kind of change, but no titles or check names. A call about missed predictions holds the date and ids.
+Starting the bot sends no data: the command holds only the automation's id, and the bot reads the changes from the local database. The bot itself is an AI agent, so what it reads goes to its AI provider.
 
 The shadow review sends your questions, their context and your rules to the AI provider behind your `claude` command. Your answers are not sent.
 
-`python -m agent_os.privacy_guard` refuses commits that stage a database, data directory, log, real config, webhook file, canvas, card, review or JSONL log, or a file with a home-directory path or token. It runs from `scripts/install-hooks.sh`, `.pre-commit-config.yaml`, the test suite and CI.
+`python -m agent_os.privacy_guard` refuses commits that stage a database, data directory, log, real config, canvas, card, review or JSONL log, or a file with a home-directory path or token. It runs from `scripts/install-hooks.sh`, `.pre-commit-config.yaml`, the test suite and CI.
 
 ## Development
 
