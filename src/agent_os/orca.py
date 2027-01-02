@@ -1,4 +1,7 @@
-"""Read bots and Items through the ``orca`` CLI. Nothing here writes to Orca."""
+"""Read bots and Items through the ``orca`` CLI, and start automations.
+
+Starting an automation is the only thing agent-os does in Orca.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +9,8 @@ import json
 import shlex
 import subprocess
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 Runner = Callable[[list[str]], dict[str, Any]]
@@ -13,7 +18,7 @@ PAGE = 100
 
 
 class OrcaError(RuntimeError):
-    """Orca could not be read (app closed, CLI missing, item gone)."""
+    """Orca did not answer or refused (app closed, CLI missing, item gone)."""
 
 
 def cli_runner(command: str = "orca", timeout: int = 60) -> Runner:
@@ -69,3 +74,37 @@ def show(run: Runner, number: int) -> tuple[dict[str, Any], list[dict[str, Any]]
         cursor = page.get("nextCursor")
         if not cursor:
             return page["item"], events
+
+
+@dataclass(frozen=True)
+class AutomationRun:
+    started: datetime
+    ended: bool
+    chat: str | None  # the Orca session it runs in
+
+
+def automation_runs(run: Runner, automation: str) -> list[AutomationRun]:
+    """The latest runs, newest first, also those started by hand."""
+    found = run(["automations", "runs", "--id", automation, "--limit", str(PAGE)])["runs"]
+    return [
+        AutomationRun(
+            started=datetime.fromtimestamp(r["createdAt"] / 1000, UTC),
+            ended=r["status"] in ("completed", "dispatch_failed")
+            or r["status"].startswith("skipped"),
+            chat=r.get("chatSessionId"),
+        )
+        for r in found
+    ]
+
+
+def is_blocked(run: Runner, session: str) -> bool:
+    """Does this agent wait for the owner, for example to approve a command?"""
+    try:
+        places = run(["agent", "show", session])["places"]
+    except OrcaError:  # Orca no longer knows it
+        return False
+    return any(p.get("state") == "blocked" for p in places)
+
+
+def run_automation(run: Runner, automation: str) -> None:
+    run(["automations", "run", automation])

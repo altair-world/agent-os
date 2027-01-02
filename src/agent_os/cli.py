@@ -9,7 +9,6 @@ import sys
 import tempfile
 from dataclasses import asdict
 from datetime import UTC, date, datetime
-from getpass import getpass
 from importlib import resources
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -19,7 +18,7 @@ from agent_os.config import Config, ConfigError, load_config
 from agent_os.db import open_db
 from agent_os.logs import setup_logging
 from agent_os.sources import build_adapters
-from agent_os.wake import HOOKS
+from agent_os.wake import QUEUES
 
 log = logging.getLogger("agent_os.cli")
 
@@ -129,7 +128,7 @@ def cmd_decisions(cfg: Config, args: argparse.Namespace) -> int:
 
 def cmd_watch(cfg: Config, args: argparse.Namespace) -> int:
     """One check of a source (a Dagu job runs this)."""
-    from agent_os import wake
+    from agent_os import orca, wake
     from agent_os.watch import check
 
     adapter = next((a for a in build_adapters(cfg) if a.id == args.source), None)
@@ -137,47 +136,41 @@ def cmd_watch(cfg: Config, args: argparse.Namespace) -> int:
         print(f"error: source {args.source!r} is not enabled in config.toml", file=sys.stderr)
         return 2
     with wake.exclusive(cfg.home), open_db(cfg.db_path) as conn:
-        ok, line = check(conn, cfg, adapter)
+        ok, line = check(conn, cfg, adapter, orca.cli_runner(cfg.orca_command))
     print(line, file=sys.stdout if ok else sys.stderr)
     return 0 if ok else 1
 
 
-def cmd_wake(cfg: Config, args: argparse.Namespace) -> int:
-    """Webhook addresses and the record of calls to them."""
+def cmd_changes(cfg: Config, args: argparse.Namespace) -> int:
+    """What waits for a bot. The woken bot runs ``take`` and ``done``."""
     from agent_os import wake
 
-    if args.wake_command in ("set", "unset"):
-        url = None
-        if args.wake_command == "set":
-            tty = sys.stdin.isatty()
-            url = (getpass("Webhook URL (hidden): ") if tty else sys.stdin.read()).strip()
-        try:
-            wake.set_url(cfg.home, args.hook, url)
-        except ValueError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 1
-        print(f"webhook {args.hook}: {'removed' if url is None else 'saved'}")
-        return 0
-    with wake.exclusive(cfg.home), open_db(cfg.db_path) as conn:
-        if args.wake_command == "retry":
-            hook = wake.retry(conn, args.id)
-            if hook is None:
-                print(f"error: no undelivered wake {args.id!r}", file=sys.stderr)
+    with open_db(cfg.db_path) as conn:
+        if args.changes_command == "take":
+            found, held = wake.take(conn, args.queue)
+            print(json.dumps(found, indent=2, ensure_ascii=False))
+            if held:
+                print(f"{held} more already taken and not done yet", file=sys.stderr)
+        elif args.changes_command == "done":
+            if missing := wake.done(conn, args.id):
+                print(f"error: no change {', '.join(map(str, missing))}", file=sys.stderr)
                 return 1
-            _, errors = wake.deliver(conn, cfg.home, hook)
-            print("; ".join(errors) or "delivered")
-            return 1 if errors else 0
-        for r in conn.execute("SELECT * FROM outbox ORDER BY created_at DESC, id LIMIT 50"):
-            changes = len(json.loads(r["body_json"])["changes"])
-            print(
-                f"{r['id'][:8]}  {r['hook']:<7} {r['status']:<11} {r['created_at']}  "
-                f"{changes} change(s), {r['attempts']} attempt(s)  {r['error'] or ''}".rstrip()
-            )
+            print("done")
+        else:
+            for r in conn.execute(
+                """SELECT * FROM changes WHERE body_json != '{}'
+                   ORDER BY done_at IS NOT NULL, id DESC LIMIT 50"""
+            ):
+                state = "done" if r["done_at"] else "taken" if r["taken_at"] else "waiting"
+                body = json.loads(r["body_json"])
+                about = f"{body['kind']} {body['ref']}" if "ref" in body else body["title"]
+                since = r["done_at"] or r["taken_at"] or r["found_at"]
+                print(f"{r['id']:>5}  {r['queue']:<7} {state:<8} {since}  {about}")
     return 0
 
 
 def cmd_review(cfg: Config, args: argparse.Namespace) -> int:
-    """The shadow review (a Dagu job runs it), and the misses for the bot."""
+    """The shadow review (a Dagu job runs it)."""
     from agent_os import boards, orca, review, wake
 
     try:
@@ -185,11 +178,6 @@ def cmd_review(cfg: Config, args: argparse.Namespace) -> int:
     except ValueError:
         print(f"error: {args.date!r} is not a date like 2026-12-19", file=sys.stderr)
         return 2
-    if args.review_command == "mismatches":
-        with open_db(cfg.db_path) as conn:
-            found = review.mismatches(conn, day.isoformat())
-        print(json.dumps(found, indent=2, ensure_ascii=False))
-        return 0
     vault = boards.get_vault(cfg)
     if vault is None:
         print(
@@ -335,25 +323,21 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--since", help="only Items active since this ISO 8601 time (local by default)")
     d.add_argument("--bot", action="append", help="only this bot's Items (repeatable)")
 
-    p = sub.add_parser("watch", help="one check: record changes, wake a bot if one needs you")
+    p = sub.add_parser("watch", help="one check: record changes, start a bot if one needs you")
     p.add_argument("source", choices=["github"])
 
-    p = sub.add_parser("wake", help="Orca webhook addresses and the calls made to them")
-    wsub = p.add_subparsers(dest="wake_command", required=True)
-    w = wsub.add_parser("set", help="save a webhook URL, read from stdin or a hidden prompt")
-    w.add_argument("hook", choices=HOOKS)
-    w = wsub.add_parser("unset", help="remove a webhook URL")
-    w.add_argument("hook", choices=HOOKS)
-    wsub.add_parser("list", help="the last 50 calls and how they went")
-    w = wsub.add_parser("retry", help="send an undelivered call again")
-    w.add_argument("id")
+    p = sub.add_parser("changes", help="what waits for a bot: GitHub changes, missed predictions")
+    csub = p.add_subparsers(dest="changes_command", required=True)
+    c = csub.add_parser("take", help="print the waiting changes as JSON and reserve them")
+    c.add_argument("queue", choices=QUEUES)
+    c = csub.add_parser("done", help="mark changes as handled")
+    c.add_argument("id", type=int, nargs="+")
+    csub.add_parser("list", help="the last 50 changes and their state")
 
     p = sub.add_parser("review", help="shadow review: predict the owner's decisions, report misses")
     rsub = p.add_subparsers(dest="review_command", required=True)
     r = rsub.add_parser("run", help="review every closed day that is still due")
     r.add_argument("--date", help="only this day, also if it was reviewed before")
-    r = rsub.add_parser("mismatches", help="a day's misses as JSON, for the bot that adds Items")
-    r.add_argument("date")
 
     board = sub.add_parser("board", help="whiteboards (JSON Canvas) in the Obsidian vault")
     bdsub = board.add_subparsers(dest="board_command", required=True)
@@ -388,7 +372,7 @@ COMMANDS = {
     "collect": cmd_collect,
     "decisions": cmd_decisions,
     "watch": cmd_watch,
-    "wake": cmd_wake,
+    "changes": cmd_changes,
     "review": cmd_review,
     "board": cmd_board,
     "card": cmd_card,

@@ -3,7 +3,8 @@
 description: >-
   agent-os: predict the day's owner decisions with claude, compare, report misses.
   A day closes at 23:00. The other hourly runs only catch up on what the Mac slept
-  through or what failed; with nothing due they exit without reading Orca or calling an AI.
+  through or what failed, or start the bot for misses it has not raised yet; with
+  nothing due they exit without reading Orca or calling an AI.
 tags: [agent-os]
 schedule: "0 * * * *"
 overlap_policy: skip

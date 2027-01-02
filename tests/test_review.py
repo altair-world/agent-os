@@ -5,9 +5,9 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
-from agent_os import cli, decisions, review, wake
+from agent_os import decisions, review, wake
 from agent_os.boards.vault import Vault
-from agent_os.demo import fake_claude, fake_orca, orca_items
+from agent_os.demo import FakeAutomations, fake_claude, fake_orca, orca_items
 from agent_os.orca import OrcaError
 
 DAY = date(2026, 12, 19)
@@ -25,7 +25,8 @@ class Harness:
         cfg.timezone = "UTC"
         self.conn, self.cfg, self.vault = conn, cfg, vault
         self.orca, self.predict = fake_orca, self.agree
-        self.prompts, self.sent, self.answers, self.reads = [], [], [], 0
+        self.prompts, self.reads, self.automations = [], 0, FakeAutomations()
+        self.closed = False
 
     def agree(self, system, prompt):
         reply = fake_claude(prompt)
@@ -36,13 +37,15 @@ class Harness:
             self.prompts.append(prompt)
             return self.predict(system, prompt)
 
-        def send(url, body):
-            self.sent.append(body)
-            return self.answers.pop(0) if self.answers else ("delivered", "")
-
         def read(args):
+            if args[0] == "automations":
+                if self.closed:
+                    raise OrcaError("orca automations: app not running")
+                return self.automations(args)
             self.reads += 1
             return self.orca(args)
+
+        self.automations.now = datetime.fromisoformat(now).replace(tzinfo=UTC)
 
         return review.run(
             self.conn,
@@ -51,9 +54,20 @@ class Harness:
             read,
             predict,
             day=day,
-            now=datetime.fromisoformat(now).replace(tzinfo=UTC),
-            send=send,
+            now=self.automations.now,
         )
+
+    @property
+    def runs(self):
+        return len(self.automations.runs)
+
+    def take(self):
+        return wake.take(self.conn, "shadow", self.automations.now)[0]
+
+    def handle(self):
+        """What the bot does: raise every miss, mark it done, end."""
+        wake.done(self.conn, [c["id"] for c in self.take()], self.automations.now)
+        self.automations.end()
 
     def statuses(self):
         rows = self.conn.execute("SELECT ref, status FROM shadow_predictions ORDER BY ref")
@@ -62,13 +76,13 @@ class Harness:
 
 @pytest.fixture
 def h(conn, cfg, vault):
-    wake.set_url(cfg.home, "shadow", "http://localhost:1/x")
+    cfg.automations = {"shadow": "auto-2"}
     return Harness(conn, cfg, vault)
 
 
 def test_predicts_compares_reports_and_wakes_once(h):
     ok, line = h.run()
-    assert ok and "bot woken 1 time(s)" in line
+    assert ok and "bot started for 1 change(s)" in line
     assert h.statuses() == {
         "item-21-e2102": "mismatch",
         "item-22-e2202": "match",
@@ -78,11 +92,10 @@ def test_predicts_compares_reports_and_wakes_once(h):
     assert "today: 1 of 2 predictions matched" in text
     assert "recommendation in 1 of 2" in text
     assert "- predicted: Rename it first (70% sure)\n" in text and "- you: Keep it\n" in text
-    [call] = h.sent
-    assert call["date"] == "2026-12-19" and [c["id"] for c in call["changes"]] == ["item-21-e2102"]
-    # Ids only: no decision text leaves the machine.
-    assert set(call) == {"source", "hook", "id", "date", "changes"}
-    assert set(call["changes"][0]) == {"key", "id"}
+    assert h.runs == 1 and h.automations.runs[0]["automationId"] == "auto-2"
+    [miss] = h.take()
+    assert miss["link"].endswith("item-21-e2102") and len(miss["ask"]) < 140
+    assert "You: Keep it" in miss["comment"] and len(miss["options"]) == 2
 
 
 def test_predictor_never_sees_the_answer_or_what_came_later(h):
@@ -99,11 +112,12 @@ def test_predictor_never_sees_the_answer_or_what_came_later(h):
 
 def test_rerun_of_a_day_repeats_nothing(h):
     h.run()
+    h.handle()
     before = h.vault.path(REPORT).stat().st_mtime_ns
     ok, line = h.run()
     assert ok and line == "review: nothing due"
     ok, _ = h.run(day=DAY)
-    assert ok and len(h.prompts) == 3 and len(h.sent) == 1
+    assert ok and len(h.prompts) == 3 and h.runs == 1
     assert h.vault.path(REPORT).stat().st_mtime_ns == before
     assert h.vault.list("reviews", "*.md") == [REPORT]
 
@@ -111,7 +125,7 @@ def test_rerun_of_a_day_repeats_nothing(h):
 def test_day_without_decisions(h):
     ok, line = h.run(now="2026-12-18T23:30")
     assert ok and line == "review: 2026-12-18: no decisions"
-    assert h.prompts == [] and h.sent == [] and h.vault.list("reviews", "*.md") == []
+    assert h.prompts == [] and h.runs == 0 and h.vault.list("reviews", "*.md") == []
 
 
 def test_day_is_reviewed_only_after_23_local(h):
@@ -145,10 +159,11 @@ def test_days_the_mac_slept_through_are_made_up_once(h):
     h.run(now="2026-12-17T23:00")
     ok, line = h.run(now="2026-12-21T09:00")  # asleep on the 18th, 19th and 20th
     assert ok and "2026-12-18: no decisions" in line and "2026-12-20: no decisions" in line
-    assert h.vault.list("reviews", "*.md") == [REPORT] and len(h.sent) == 1
+    assert h.vault.list("reviews", "*.md") == [REPORT] and h.runs == 1
+    h.handle()
     reads = h.reads
     assert h.run(now="2026-12-21T10:00")[1] == "review: nothing due"
-    assert h.reads == reads and len(h.sent) == 1  # nothing due: Orca is not even read
+    assert h.reads == reads and h.runs == 1  # nothing due: Orca is not even read
 
 
 def test_two_weeks_away_are_made_up_and_a_failure_then_is_retried_for_a_week(h):
@@ -160,7 +175,7 @@ def test_two_weeks_away_are_made_up_and_a_failure_then_is_retried_for_a_week(h):
     assert not h.run(now="2027-01-02T09:00")[0] and len(h.prompts) == 1
     h.predict = h.agree
     assert h.run(now="2027-01-02T10:00")[0] and len(h.prompts) == 4
-    assert "failed" not in h.statuses().values() and len(h.sent) == 1
+    assert "failed" not in h.statuses().values() and h.runs == 1
 
 
 def test_failed_calls_are_given_up_after_a_week(h):
@@ -191,10 +206,10 @@ def test_failed_call_is_recorded_and_finished_later(h):
     assert not ok and "timed out after 180s; 2 more not tried" in line
     assert len(h.prompts) == 1  # the next call would fail too
     text = h.vault.read_text(REPORT)
-    assert "the AI call failed" in text and "not predicted yet" in text and h.sent == []
+    assert "the AI call failed" in text and "not predicted yet" in text and h.runs == 0
     h.predict = h.agree
     ok, line = h.run(now="2026-12-20T00:00")
-    assert ok and f"wrote {REPORT}" in line and len(h.sent) == 1
+    assert ok and f"wrote {REPORT}" in line and h.runs == 1
     assert "failed" not in h.vault.read_text(REPORT)
 
 
@@ -227,30 +242,46 @@ def test_orca_closed_keeps_the_day_due(h):
     assert h.run(now="2026-12-20T00:00")[0] and h.vault.exists(REPORT)
 
 
-@pytest.mark.parametrize("status", ["failed", "unconfirmed"])
-def test_undelivered_mismatches_go_out_later_as_the_same_call(h, status):
-    h.answers = [(status, "no luck")]
+def test_miss_waits_while_orca_is_closed_and_is_raised_once(h):
+    h.closed = True
     ok, line = h.run()
-    assert not ok and status in line and h.vault.exists(REPORT)
-    ok, _ = h.run(now="2026-12-20T00:00")
-    assert ok and len(h.sent) == 2 and h.sent[0] == h.sent[1]
-    h.run(now="2026-12-20T01:00")
-    assert len(h.sent) == 2 and len(h.prompts) == 3
+    assert not ok and "1 change(s) waiting; orca automations: app not running" in line
+    assert h.vault.exists(REPORT)
+    h.closed = False
+    assert h.run(now="2026-12-20T00:00")[0] and h.runs == 1
+    h.handle()
+    assert h.run(now="2026-12-20T01:00")[1] == "review: nothing due"
+    assert h.run(now="2026-12-20T02:00", day=DAY)[0]  # by hand, the same miss again
+    assert h.runs == 1 and len(h.prompts) == 3
 
 
-def test_mismatches_wait_for_a_webhook(h):
-    wake.set_url(h.cfg.home, "shadow", None)
-    ok, line = h.run()
-    assert not ok and "1 mismatch(es) waiting" in line and h.vault.exists(REPORT)
-    wake.set_url(h.cfg.home, "shadow", "http://localhost:1/x")
-    assert h.run(now="2026-12-20T00:00")[0] and len(h.sent) == 1
-
-
-def test_items_about_misses_are_not_decisions(h, conn, capsys):
+def test_run_that_dies_is_followed_by_another(h):
     h.run()
-    assert cli.main(["--home", str(h.cfg.home), "review", "mismatches", "2026-12-19"]) == 0
-    [miss] = json.loads(capsys.readouterr().out)
-    assert miss["id"] == "item-21-e2102" and len(miss["ask"]) < 140
+    missed = h.take()
+    h.automations.end("dispatch_failed")
+    assert h.run(now="2026-12-20T00:00")[0] and h.runs == 2
+    assert h.take() == missed and len(h.prompts) == 3
+
+
+def test_miss_from_before_this_version_is_still_raised(h):
+    h.run()
+    h.conn.execute("DELETE FROM changes")  # as in a database that only had the webhook
+    h.conn.commit()
+    h.automations.runs.clear()
+    assert h.run(now="2026-12-20T00:00")[0] and h.runs == 1 and len(h.take()) == 1
+
+
+def test_misses_wait_for_an_automation(h):
+    h.cfg.automations = {}
+    ok, line = h.run()
+    assert not ok and "1 change(s) waiting; set shadow under" in line and h.vault.exists(REPORT)
+    h.cfg.automations = {"shadow": "auto-2"}
+    assert h.run(now="2026-12-20T00:00")[0] and h.runs == 1
+
+
+def test_items_about_misses_are_not_decisions(h, conn):
+    h.run()
+    [miss] = h.take()
     items = orca_items()
     items[0]["item"]["links"].append({"kind": "url", "ref": miss["link"]})
 
@@ -260,6 +291,26 @@ def test_items_about_misses_are_not_decisions(h, conn, capsys):
 
     found = decisions.export(conn, tagged)
     assert {d.item for d in found} == {22, 23}
+
+
+def test_stale_sign_in_after_sleep_recovers_on_a_later_hourly_run(h, tmp_path):
+    """The Google sign-in is renewed by another job; until then every call fails."""
+    message = (
+        "API Error: Could not load Google Cloud credentials. Error code invalid_grant: "
+        "ID Token issued at 1798688472 is stale to sign-in."
+    )
+    reply = json.dumps({"is_error": True, "result": message})
+    stale = review.claude(fake_command(tmp_path, f"cat > /dev/null; echo '{reply}'; exit 1"))
+    h.predict = stale
+    for hour in range(4, 9):  # more failures than MAX_BAD_REPLIES allows for bad replies
+        ok, line = h.run(now=f"2026-12-20T0{hour}:00")
+        assert not ok and "stale to sign-in" in line
+    assert len(h.prompts) == 5  # one call per hour; the others are not tried
+    h.predict = h.agree
+    ok, line = h.run(now="2026-12-20T09:00")
+    assert ok and "error" not in line and h.runs == 1
+    assert set(h.statuses().values()) == {"mismatch", "match", "abstained"}
+    assert "failed" not in h.vault.read_text(REPORT)
 
 
 def test_free_text_answers_are_left_to_the_owner(h):
@@ -272,7 +323,7 @@ def test_free_text_answers_are_left_to_the_owner(h):
 
     h.orca = own_words
     h.run()
-    assert h.statuses()["item-21-e2102"] == "unscored" and h.sent == []
+    assert h.statuses()["item-21-e2102"] == "unscored" and h.runs == 0
 
 
 def test_rules_reach_the_predictor_and_are_never_written(h):

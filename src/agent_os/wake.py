@@ -1,201 +1,162 @@
-"""Wake an Orca bot by calling its automation webhook, once per change.
+"""Hand changes to an Orca bot, by starting its automation with ``orca automations run``.
 
-Every change has a key, and a key is sent at most once. Changes found together
-go out as one call. Each call is a row in ``outbox`` that is written before
-anything is sent, so a failed delivery is on record and the next run repeats
-the same call with the same id:
+The command carries no data. The changes wait in the ``changes`` table, and the
+woken bot reads them with ``agent-os changes take`` and marks each one with
+``agent-os changes done``. A change is:
 
-- ``queued``     not tried yet
-- ``sending``    being sent; a row still in this state after a crash becomes ``unconfirmed``
-- ``delivered``  the webhook answered 2xx
-- ``failed``     not accepted; the next run tries again
-- ``unconfirmed``  sent, but no answer came. The bot may be awake, so this is not repeated
-  unless asked (``agent-os wake retry``) or the receiver recognises repeats
+- waiting  found, nobody has read it
+- taken    read by a run, which has ``RUN_LIMIT`` to handle it
+- done     handled, or over before anybody looked. Its key is never queued again
 
-Webhook URLs carry their own key, so they live in ``<home>/webhooks.json``
-(mode 600) and never appear in output.
+Orca's run history says whether a run is still working, so nothing about runs is
+stored here. While one works or waits for the owner's approval, no other is
+started. Once it ended, whatever it
+left unhandled is free again and the next check starts a new run.
 """
 
 from __future__ import annotations
 
 import fcntl
-import http.client
 import json
-import os
 import sqlite3
-import urllib.error
-import urllib.request
-import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
-from agent_os.db import utcnow
+from agent_os import orca
 
-HOOKS = ("github", "shadow")
-LOOPBACK = {"127.0.0.1", "localhost", "::1"}
-Sender = Callable[[str, dict[str, Any]], tuple[str, str]]
-
-
-def _file(home: Path) -> Path:
-    return home / "webhooks.json"
-
-
-def urls(home: Path) -> dict[str, str]:
-    path = _file(home)
-    return json.loads(path.read_text("utf-8")) if path.exists() else {}
-
-
-def set_url(home: Path, hook: str, url: str | None) -> None:
-    """Store a webhook URL, or remove it with ``None``."""
-    if url is not None:
-        parts = urlsplit(url)
-        local = parts.scheme == "http" and parts.hostname in LOOPBACK
-        if not parts.hostname or not (parts.scheme == "https" or local):
-            raise ValueError("a webhook URL must start with https:// (http:// only for localhost)")
-    stored = {k: v for k, v in urls(home).items() if k != hook}
-    if url is not None:
-        stored[hook] = url
-    tmp = _file(home).with_suffix(".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(stored, f)
-    os.replace(tmp, _file(home))
+QUEUES = ("github", "shadow")
+# A run that Orca still shows as working after this long counts as dead.
+RUN_LIMIT = timedelta(hours=2)
+# Runs that end without handling anything are repeated after 8, 16, 32... minutes.
+# 8 is less than the 10 minutes between checks, so the first repeat is the next check.
+FIRST_WAIT, LONGEST_WAIT = timedelta(minutes=8), timedelta(hours=6)
 
 
 @contextmanager
 def exclusive(home: Path, name: str = "wake") -> Iterator[None]:
-    """One run at a time (of sending, by default); a second one waits for the first."""
+    """One run at a time (of starting bots, by default); a second one waits for the first."""
     with open(home / f"{name}.lock", "w") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         yield
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args: Any) -> None:
-        return None  # a redirected POST arrives as a GET; report the 3xx instead
+def _iso(moment: datetime) -> str:
+    return moment.astimezone(UTC).isoformat(timespec="seconds")
 
 
-def post(url: str, body: dict[str, Any], timeout: int = 20) -> tuple[str, str]:
-    """Send one call. Returns the new status and an error text without the URL."""
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode(),
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": "agent-os",
-            "Idempotency-Key": body["id"],
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.build_opener(_NoRedirect).open(request, timeout=timeout):
-            return "delivered", ""
-    except urllib.error.HTTPError as exc:
-        exc.close()
-        return "failed", f"HTTP {exc.code}"
-    except urllib.error.URLError as exc:  # the request never got through
-        return "failed", f"{type(exc.reason).__name__}: could not reach the webhook"
-    except (OSError, http.client.HTTPException) as exc:  # sent, then no usable answer
-        return "unconfirmed", f"{type(exc).__name__}: no answer from the webhook"
-
-
-def unsent(conn: sqlite3.Connection, keys: list[str]) -> list[str]:
-    known = {r["key"] for r in conn.execute("SELECT key FROM outbox_keys")}
-    return [k for k in dict.fromkeys(keys) if k not in known]
-
-
-def forget(conn: sqlite3.Connection, keys: list[str]) -> None:
-    """Mark changes as handled without waking anybody."""
-    with conn:
-        conn.executemany(
-            "INSERT INTO outbox_keys (key) VALUES (?) ON CONFLICT DO NOTHING", [(k,) for k in keys]
-        )
-
-
-def enqueue(
-    conn: sqlite3.Connection, hook: str, changes: list[dict[str, Any]], **extra: Any
-) -> str | None:
-    """Queue one call for the changes whose ``key`` was never queued before."""
-    new = set(unsent(conn, [c["key"] for c in changes]))
-    changes = [c for c in changes if c["key"] in new]
-    if not changes:
-        return None
-    call = uuid.uuid4().hex
-    body = {"source": "agent-os", "hook": hook, "id": call, **extra, "changes": changes}
-    now = utcnow()
-    with conn:
-        conn.execute(
-            """INSERT INTO outbox (id, hook, body_json, status, created_at, updated_at)
-               VALUES (?, ?, ?, 'queued', ?, ?)""",
-            (call, hook, json.dumps(body), now, now),
-        )
-        conn.executemany(
-            "INSERT INTO outbox_keys (key, outbox_id) VALUES (?, ?)",
-            [(c["key"], call) for c in changes],
-        )
-    return call
-
-
-def _mark(conn: sqlite3.Connection, call: str, status: str, error: str = "") -> None:
-    with conn:
-        conn.execute(
-            """UPDATE outbox SET status = ?, error = ?, updated_at = ?,
-               attempts = attempts + (? = 'sending') WHERE id = ?""",
-            (status, error or None, utcnow(), status, call),
-        )
-
-
-def deliver(
+def add(
     conn: sqlite3.Connection,
-    home: Path,
-    hook: str,
-    send: Sender = post,
-    resend_unconfirmed: bool = False,
-) -> tuple[int, list[str]]:
-    """Send every waiting call of a hook. Returns how many arrived, and the errors.
-
-    ``resend_unconfirmed`` is for receivers that recognise a repeated call.
-    Call it inside ``exclusive``: a row that is ``sending`` then belongs to a dead run.
-    """
+    queue: str,
+    changes: Iterable[tuple[str, dict[str, Any]]],
+    now: datetime,
+) -> None:
+    """Queue ``(key, what the bot gets to read)`` pairs. A key that was ever queued is skipped."""
     with conn:
-        conn.execute(
-            """UPDATE outbox SET status = 'unconfirmed', error = 'interrupted while sending'
-               WHERE hook = ? AND status = 'sending'""",
-            (hook,),
+        conn.executemany(
+            """INSERT INTO changes (key, queue, body_json, found_at) VALUES (?, ?, ?, ?)
+               ON CONFLICT (key) DO NOTHING""",
+            [(key, queue, json.dumps(body), _iso(now)) for key, body in changes],
         )
-    rows = conn.execute(
-        """SELECT id, body_json FROM outbox
-           WHERE hook = ? AND (status IN ('queued', 'failed') OR (? AND status = 'unconfirmed'))
-           ORDER BY created_at, id""",
-        (hook, resend_unconfirmed),
-    ).fetchall()
-    url = urls(home).get(hook)
-    delivered, errors = 0, []
-    for row in rows:
-        if url is None:
-            error = f"no webhook set; run `agent-os wake set {hook}`"
-            status = "failed"
-        else:
-            _mark(conn, row["id"], "sending")
-            status, error = send(url, json.loads(row["body_json"]))
-        _mark(conn, row["id"], status, error)
-        if status == "delivered":
-            delivered += 1
-        else:
-            errors.append(f"wake {row['id'][:8]} {status}: {error}")
-    return delivered, errors
 
 
-def retry(conn: sqlite3.Connection, call: str) -> str | None:
-    """Queue an undelivered call again; returns its hook. Accepts the short id."""
-    row = conn.execute(
-        "SELECT id, hook FROM outbox WHERE substr(id, 1, ?) = ? AND status != 'delivered'",
-        (len(call), call),
-    ).fetchone()
-    if row is None:
-        return None
-    _mark(conn, row["id"], "queued")
-    return row["hook"]
+def drop(conn: sqlite3.Connection, keys: Iterable[str], now: datetime) -> None:
+    """Close changes that are over, whether or not somebody read them."""
+    with conn:
+        conn.executemany(
+            "UPDATE changes SET done_at = ? WHERE key = ? AND done_at IS NULL",
+            [(_iso(now), key) for key in keys],
+        )
+
+
+def take(
+    conn: sqlite3.Connection, queue: str, now: datetime | None = None
+) -> tuple[list[dict[str, Any]], int]:
+    """Reserve and return the waiting changes, and count those another read holds."""
+    now = now or datetime.now(UTC)
+    with conn:  # one statement, so two runs reading at once never get the same change
+        rows = conn.execute(
+            """UPDATE changes SET taken_at = ?
+               WHERE queue = ? AND done_at IS NULL AND (taken_at IS NULL OR taken_at <= ?)
+               RETURNING id, body_json""",
+            (_iso(now), queue, _iso(now - RUN_LIMIT)),
+        ).fetchall()
+    found = [
+        {"id": r["id"], **json.loads(r["body_json"])} for r in sorted(rows, key=lambda r: r[0])
+    ]
+    return found, waiting(conn, queue) - len(found)
+
+
+def done(conn: sqlite3.Connection, ids: list[int], now: datetime | None = None) -> list[int]:
+    """Mark changes as handled; repeating it is harmless. Returns the ids that do not exist."""
+    with conn:
+        for n in ids:
+            conn.execute(
+                "UPDATE changes SET done_at = ? WHERE id = ? AND done_at IS NULL",
+                (_iso(now or datetime.now(UTC)), n),
+            )
+    return [
+        n for n in ids if not conn.execute("SELECT 1 FROM changes WHERE id = ?", (n,)).fetchone()
+    ]
+
+
+def waiting(conn: sqlite3.Connection, queue: str) -> int:
+    """Changes that are not done, taken ones included."""
+    return conn.execute(
+        "SELECT count(*) FROM changes WHERE queue = ? AND done_at IS NULL", (queue,)
+    ).fetchone()[0]
+
+
+def start(
+    conn: sqlite3.Connection,
+    automations: dict[str, str],
+    queue: str,
+    run: orca.Runner,
+    now: datetime | None = None,
+) -> tuple[bool, str]:
+    """Start the bot if changes wait and no run is working on them.
+
+    Returns whether all is well, and what happened ("" if nothing waits; Orca is
+    not called then). Call it inside ``exclusive``.
+    """
+    now = now or datetime.now(UTC)
+    count = waiting(conn, queue)
+    if not count:
+        return True, ""
+    what = f"{count} change(s) waiting"
+    automation = automations.get(queue)
+    if not automation:
+        return False, f"{what}; set {queue} under [orca.automations] in config.toml"
+    try:
+        runs = orca.automation_runs(run, automation)
+        active = [r for r in runs if not r.ended]
+        if any(r.chat and orca.is_blocked(run, r.chat) for r in active):
+            # Another run would only ask the same again.
+            return False, f"{what}; the bot needs your approval or answer in its chat in Orca"
+        if any(now - r.started < RUN_LIMIT for r in active):
+            return True, f"{what}, the bot is still working"
+        # Runs since the last sign of progress: a new change, or one that was closed.
+        progress = datetime.fromisoformat(
+            conn.execute(
+                "SELECT max(max(found_at, coalesce(done_at, ''))) FROM changes WHERE queue = ?",
+                (queue,),
+            ).fetchone()[0]
+        )
+        futile = [r.started for r in runs if r.started >= progress]
+        if futile:
+            again = max(futile) + min(FIRST_WAIT * 2 ** (len(futile) - 1), LONGEST_WAIT)
+            if now < again:
+                return False, (
+                    f"{what}, not handled by the last {len(futile)} run(s); "
+                    f"next try after {again.astimezone():%H:%M}"
+                )
+        with conn:  # whoever took them is gone
+            conn.execute(
+                "UPDATE changes SET taken_at = NULL WHERE queue = ? AND done_at IS NULL", (queue,)
+            )
+        orca.run_automation(run, automation)
+    except orca.OrcaError as exc:
+        return False, f"{what}; {exc}"
+    return True, f"bot started for {count} change(s)"
